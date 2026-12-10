@@ -62,7 +62,9 @@ Check the response:
 
 Rejected input (expect **422**): empty `eventType`, `occurredAt` without a timezone
 (`2026-01-01T10:00:00`), unknown extra field, payload that is not an object.
-Reserved types `FIELD_REDACTED` / `RETENTION_ARCHIVED` are also rejected (422).
+Reserved types `FIELD_REDACTED` / `RETENTION_ARCHIVED` / `REPORT_GENERATED` are also rejected (422).
+Timezone handling: send `"occurredAt": "2026-01-01T05:30:00+05:30"` -> stored as
+`2026-01-01T00:00:00.000000Z` (always UTC).
 
 Append-only: Swagger lists **no** PUT/PATCH/DELETE routes for events.
 
@@ -84,6 +86,13 @@ in Swagger **without** a token -> 401; with the writer token -> 401.
 | `/audit/events?limit=2&cursor=4` | #5, `"nextCursor":null` |
 | `/audit/events?limit=0` or `/audit/events?cursor=abc` | 422 |
 
+## A2b. Time boundaries (`from` inclusive, `to` exclusive)
+After seeding, run `python scripts\api_get.py "/audit/events?limit=1"` and copy the `occurredAt` of
+record #1 (e.g. `2026-12-10T11:11:42.371505Z`). Then:
+* `/audit/events?from=<that value>` -> includes #1 (inclusive)
+* `/audit/events?to=<that value>` -> does **not** include #1 (exclusive; empty list)
+* `from` without a timezone, e.g. `from=2026-01-01T10:00:00` -> **422**
+
 ## A3. Verify the clean chain
 `http://127.0.0.1:8000/audit/verify` (no token needed - open it in the browser) ->
 `{"intact":true,"recordsChecked":5,"scope":"live",...,"headHash":"..."}`
@@ -103,6 +112,19 @@ content. Try `show` after the attack to see the row that changed.
 
 *Optional:* `/audit/verify` with `AUDIT_HMAC_KEY` set in T1 (`set AUDIT_HMAC_KEY=secret`, fresh db)
 means that even someone who recomputes the hashes cannot produce a chain that verifies.
+
+---
+
+## A5. HMAC mode (keyed hashes)
+1. Stop the server, `del manual.db*`, then `set AUDIT_HMAC_KEY=secret` and start the server.
+2. `python scripts\seed_demo.py` -> `/audit/verify` -> `intact:true`, 5 records.
+3. Stop the server, **change the key** (`set AUDIT_HMAC_KEY=wrong`), start it again on the same
+   database -> `/audit/verify` -> `intact:false`, `firstInvalidSequence:1`, `HASH_MISMATCH`
+   (the server no longer has the secret, so it cannot confirm anything). Without any key the result
+   is the same.
+4. Clean up: `set AUDIT_HMAC_KEY=` (empty) before the next parts.
+(That an attacker without the key cannot *recompute* a valid chain is covered by the automated test
+`test_hmac_prevents_attacker_from_recomputing_a_consistent_chain`.)
 
 ---
 
@@ -130,6 +152,9 @@ Negative checks (Swagger):
 * same request without the token -> **401**; with no `AUDIT_ADMIN_TOKEN` configured on the server -> **403**
 * redact `accountNumber` of #2 again -> **422** (already redacted)
 * `sequence: 99` -> **404**; `fields: ["nope"]` -> **422**
+* redact the `FIELD_REDACTED` record itself (`sequence: 6`, `fields: ["reason"]`) -> **422**
+  ("service-generated events cannot be redacted")
+* same request with the **writer** token instead of the admin token -> **401**
 
 **Attack: pretend an erasure was a redaction.** (reset, seed, no redaction)
 ```bat
@@ -169,6 +194,8 @@ Check:
 3. `/audit/events` -> only the `RETENTION_ARCHIVED` event; `/audit/events?includeArchived=true` -> everything.
 4. `python scripts\db_tool.py --db manual.db show --archive` -> archived rows and the checkpoint.
 5. Write a new event, verify again -> still intact; the chain keeps growing.
+6. Negatives: `POST /audit/retention/archive` with `{}` and no `AUDIT_RETENTION_DAYS` -> **422**
+   (no window); without the admin token -> **401**.
 
 **Attacks on the archive** (after archiving):
 
