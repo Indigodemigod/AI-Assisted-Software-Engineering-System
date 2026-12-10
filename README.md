@@ -9,10 +9,44 @@ the chain, retention/archival, verifiable exports, and an access report for regu
 
 ---
 
+## The problem in plain words
+
+**The situation.** A bank keeps a record of important things that happen: who logged in, who changed a
+customer's details, who looked at a client's account. These records are the proof the bank shows to
+regulators and auditors. The weak point is that records stored in an ordinary database can be quietly
+edited or deleted, by a careless employee, a bug or someone with bad intentions. If that happens, the bank
+can no longer prove what really happened.
+
+**An everyday analogy.** Think of a bound notebook where every page is numbered and each page starts by
+copying a short "fingerprint" of the page before it. You can still add new pages at the end. But if
+someone tears out page 7, or rewrites a line on page 4, the fingerprints stop matching from that point on
+and anyone can see the notebook was altered. This service is that notebook, built as software.
+
+**A real use case.**
+1. An employee, *employee-77*, opens a customer's account (*acct-1001*) and exports the data. The bank's
+   systems report this to the service, and it is added to the log.
+2. Months later a customer complains that their data was misused. A regulator asks: "Who accessed this
+   account, when, and why?"
+3. The bank runs the access report for *acct-1001*. It lists every access per person, flags the ones with
+   no stated reason, and includes a check that proves the log itself has not been tampered with.
+4. Suppose someone had deleted the export record beforehand. The check would fail and point at the exact
+   place where the chain breaks, so the missing record cannot go unnoticed.
+
+**The three problems the assignment asks us to solve**
+
+| Scenario | The question in plain words | My answer in short |
+|---|---|---|
+| A | How do we keep a log that nobody can change without it showing? | A hash chain: each record carries a fingerprint of the one before it. |
+| B | Privacy law says we must erase some personal data, and old data must be archived. How do we do that without breaking the proof? | Erase only the value and keep its fingerprint. Archive behind a checkpoint. Let regulators verify an exported file offline. |
+| C | "Regulators need to audit access to client account data." That sentence is vague, so what exactly should the system do? | Write down the clarified requirement first, then log each access, restrict who can read what, and produce a report that includes an integrity proof. |
+
+---
+
 ## Start here (reading order for reviewers)
 
 | If you want to... | Open |
 |---|---|
+| Understand the problem in simple terms | the section "The problem in plain words" above |
 | Understand what I built and why, in plain words | the section "My understanding of the project" below |
 | Run it in 5 minutes | "Setup and run" below |
 | Test every feature yourself, end to end | `docs/manual-testing-guide.md` |
