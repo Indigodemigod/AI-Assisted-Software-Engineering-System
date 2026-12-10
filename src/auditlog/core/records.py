@@ -10,10 +10,12 @@ from auditlog.core.commitments import commit_payload
 from auditlog.core.hashing import GENESIS_HASH, HASH_VERSION, canonical_json, compute_hash
 
 # Event types written only by the service itself. Clients may not post them through the write
-# API, otherwise they could forge the "permission" that makes a redaction/archive look legitimate.
+# API, otherwise they could forge the "permission" that makes a redaction/archive look legitimate
+# (or invent/erase the record of who ran a report). They also cannot be redacted.
 FIELD_REDACTED = "FIELD_REDACTED"
 RETENTION_ARCHIVED = "RETENTION_ARCHIVED"
-RESERVED_EVENT_TYPES = frozenset({FIELD_REDACTED, RETENTION_ARCHIVED})
+REPORT_GENERATED = "REPORT_GENERATED"  # an auditor ran a compliance report (Scenario C)
+RESERVED_EVENT_TYPES = frozenset({FIELD_REDACTED, RETENTION_ARCHIVED, REPORT_GENERATED})
 
 
 def build_record(

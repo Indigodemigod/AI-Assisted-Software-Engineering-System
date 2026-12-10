@@ -210,3 +210,128 @@ def test_auditor_token_works(anon_client: TestClient) -> None:
 )
 def test_bad_input_returns_422(client: TestClient, params: dict[str, str]) -> None:
     assert client.get(REPORT, params=params).status_code == 422
+
+
+# ------------------------------------------------------------------ audit the auditors (step 5)
+def _run_events(client: TestClient, headers: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    r = client.get("/audit/events", params={"eventType": "REPORT_GENERATED"}, headers=headers)
+    items: list[dict[str, Any]] = r.json()["items"]
+    return items
+
+
+def test_each_report_run_is_recorded_in_the_chain(populated: TestClient) -> None:
+    assert _run_events(populated) == []
+    report = _report(populated, **{"from": "2026-01-01T00:00:00Z", "to": "2027-01-01T00:00:00Z"})
+    (event,) = _run_events(populated)
+    assert event["actorId"] == "auditor:regulator-1"
+    assert event["resourceType"] == "ACCOUNT" and event["resourceId"] == "acct-1001"
+    assert event["payload"] == {
+        "report": "account-access",
+        "periodFrom": "2026-01-01T00:00:00.000000Z",
+        "periodTo": "2027-01-01T00:00:00.000000Z",
+    }
+    assert event["sequence"] == report["reportEventSequence"]
+    assert event["recordedAt"] == report["generatedAt"]
+
+
+def test_open_ended_period_is_recorded_as_null(populated: TestClient) -> None:
+    _report(populated)
+    (event,) = _run_events(populated)
+    assert event["payload"]["periodFrom"] is None and event["payload"]["periodTo"] is None
+
+
+def test_every_run_is_recorded_and_names_who_ran_it(
+    db_path: str, make_event: MakeEvent, client_factory: Callable[..., TestClient]
+) -> None:
+    c = client_factory(db_path, auditor_tokens={"sec": "tok-a", "internal": "tok-b"})
+    for token in ("tok-a", "tok-b", "tok-a"):
+        r = c.get(REPORT, params={"accountId": "a"}, headers={"X-Auditor-Token": token})
+        assert r.status_code == 200
+    actors = [e["actorId"] for e in _run_events(c, {"X-Auditor-Token": "tok-a"})]
+    assert actors == ["auditor:sec", "auditor:internal", "auditor:sec"]
+
+
+def test_report_runs_are_not_counted_as_account_accesses(populated: TestClient) -> None:
+    first = _report(populated)
+    second = _report(populated)  # the first run's own event now exists for the same account
+    assert first["totalAccesses"] == second["totalAccesses"] == 4
+    assert [a["sequence"] for a in second["accesses"]] == [1, 2, 3, 6]
+
+
+def test_the_reports_integrity_check_covers_its_own_log_entry(populated: TestClient) -> None:
+    report = _report(populated)
+    # 6 records written by the fixture + the REPORT_GENERATED event of this very run
+    assert report["integrity"]["recordsChecked"] == 7
+    assert report["reportEventSequence"] == 7
+    assert report["integrity"]["intact"] is True
+
+
+def test_a_report_run_can_be_found_by_the_account_it_was_about(populated: TestClient) -> None:
+    _report(populated)
+    r = populated.get(
+        "/audit/events", params={"resourceId": "acct-1001", "eventType": "REPORT_GENERATED"}
+    )
+    assert len(r.json()["items"]) == 1
+
+
+def test_clients_cannot_forge_a_report_run(client: TestClient, make_event: MakeEvent) -> None:
+    body = make_event(eventType="REPORT_GENERATED", actorId="auditor:regulator-1")
+    r = client.post("/audit/events", json=body)
+    assert r.status_code == 422
+    assert "reserved" in r.json()["detail"]
+    assert _run_events(client) == []
+
+
+def test_requests_that_fail_leave_no_report_event(
+    populated: TestClient, anon_client: TestClient
+) -> None:
+    anon_client.get(REPORT, params={"accountId": "acct-1001"})  # no token: 401
+    populated.get(REPORT, params={"accountId": "acct-1001", "from": "2026-01-01T00:00:00"})  # 422
+    populated.get(REPORT)  # 422, no accountId
+    assert _run_events(populated) == []
+
+
+def test_editing_the_record_of_who_ran_a_report_is_detected(
+    populated: TestClient, raw_db: Callable[..., None]
+) -> None:
+    report = _report(populated)
+    raw_db(
+        "UPDATE audit_events SET actor_id = 'auditor:nobody' WHERE sequence = ?",
+        (report["reportEventSequence"],),
+    )
+    result = populated.get("/audit/verify").json()
+    assert result["intact"] is False
+    assert result["firstInvalidSequence"] == report["reportEventSequence"]
+
+
+def test_deleting_the_record_of_a_report_run_is_detected(
+    populated: TestClient, raw_db: Callable[..., None]
+) -> None:
+    first = _report(populated)
+    _report(populated)  # a later record, so the deletion leaves a gap
+    raw_db("DELETE FROM audit_events WHERE sequence = ?", (first["reportEventSequence"],))
+    assert populated.get("/audit/verify").json()["violation"] == "SEQUENCE_GAP"
+
+
+def test_a_report_run_record_cannot_be_redacted(populated: TestClient) -> None:
+    report = _report(populated)
+    body = {
+        "sequence": report["reportEventSequence"],
+        "fields": ["report"],
+        "reason": "hide it",
+        "actorId": "admin",
+    }
+    r = populated.post("/audit/redactions", json=body, headers=ADMIN_HEADERS)
+    assert r.status_code == 422
+    assert "cannot be redacted" in r.json()["detail"]
+
+
+def test_report_run_survives_archiving_and_stays_verifiable(populated: TestClient) -> None:
+    _report(populated)
+    populated.post("/audit/retention/archive", json={"retentionDays": 0}, headers=ADMIN_HEADERS)
+    assert populated.get("/audit/verify", params={"includeArchived": "true"}).json()["intact"]
+    assert len(_run_events(populated)) == 0  # moved to the archive, out of the live table
+    archived = populated.get(
+        "/audit/events", params={"eventType": "REPORT_GENERATED", "includeArchived": "true"}
+    )
+    assert len(archived.json()["items"]) == 1

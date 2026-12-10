@@ -38,6 +38,7 @@ class AccountAccessReport(BaseModel):
     periodTo: str | None = None  # exclusive
     generatedAt: str
     requestedBy: str
+    reportEventSequence: int  # the REPORT_GENERATED event that records this very run
     totalAccesses: int
     byAccessType: dict[str, int]
     byActor: list[ActorAccessSummary]

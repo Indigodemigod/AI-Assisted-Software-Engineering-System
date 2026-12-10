@@ -127,10 +127,29 @@ Implementation notes (what was actually built):
 
 ### 4.4 Auditing the auditors
 
-Every successful report run appends a `REPORT_GENERATED` event to the chain (actor = the auditor
-name, resource = the account, payload = the requested period). It is a reserved event type, so
-clients cannot forge it through `POST /audit/events`. The event is written **before** the report is
-returned, so no report can be produced without leaving a trace.
+Every report run that passes input validation appends a `REPORT_GENERATED` event to the chain:
+
+| Field | Value |
+|-------|-------|
+| `actorId` | `auditor:<name>` (the prefix keeps auditors apart from employees with the same name) |
+| `resourceType` / `resourceId` | `ACCOUNT` / the account the report was about |
+| `payload` | `{"report": "account-access", "periodFrom": ..., "periodTo": ...}` (`null` = open ended) |
+
+How it behaves:
+
+* **Reserved type.** `REPORT_GENERATED` is in the reserved set, so clients cannot forge one through
+  `POST /audit/events` (422), and admins cannot redact one - the record of who looked is permanent.
+* **Written before the report is built.** No report exists without a record of who ran it, and the
+  report's own `integrity` check covers that record. The report returns `reportEventSequence`, the
+  sequence number of its own log entry, so a regulator can cite it.
+* **Tamper-evident like everything else.** Editing the actor of a run record is a `HASH_MISMATCH`;
+  deleting one is a `SEQUENCE_GAP`.
+* **Not counted as an access.** The report only counts `ACCOUNT_DATA_ACCESSED` events, so running a
+  report does not change the numbers in the next report.
+* **Findable by account.** Because the resource is the account, `GET /audit/events?resourceId=...`
+  shows both the accesses and the reports that looked at them.
+* **Failed requests are not recorded** (401/403 or invalid input): nothing was produced. That is a
+  limitation, see section 6.
 
 ## 5. Scope boundary
 
@@ -165,6 +184,14 @@ report endpoint, recording report runs, tests, a demo.
 7. **A redacted `purpose` counts as "no purpose".** If an admin later redacts the `purpose` field
    of an access event (Scenario B), the report cannot tell that apart from a purpose that was never
    given. The redaction itself is still recorded in the chain.
+8. **Only report runs are audited, not every auditor read.** An auditor who uses
+   `GET /audit/events` or `GET /audit/export` directly instead of the report leaves no
+   `REPORT_GENERATED` record. Scoped out to keep the prototype small; the fix would be to log those
+   calls the same way (same mechanism, different event type).
+9. **Failed or denied attempts are not recorded** (wrong token, invalid input). Repeated guessing
+   of auditor tokens would only show up in the web server's own logs. The run event is written
+   before the report is built, so if building the report then fails (for example the database goes
+   away) a run is recorded that never returned data - over-recording, which is the safe direction.
 
 ## 7. Acceptance criteria (used to check the build)
 

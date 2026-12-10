@@ -228,6 +228,22 @@ The deleted access is no longer listed (it really is gone), **but** `integrity.i
 with `violation: "SEQUENCE_GAP"`. The report tells the regulator it cannot be trusted. (Reset before
 the next experiment, as in section 0. `edit-actor 3` instead gives `HASH_MISMATCH`.)
 
+## C5. Audit the auditors
+Every successful report run is itself recorded. After running the C2 report once or twice:
+```bat
+python scripts\api_get.py "/audit/events?eventType=REPORT_GENERATED"
+```
+Expect one record per run: `actorId: "auditor:regulator-1"`, `resourceId: "acct-1001"`, and a payload
+with the period. The report's `reportEventSequence` is the sequence number of its own entry. Check:
+* running the report again does **not** change `totalAccesses` (report runs are not accesses);
+* a request with a bad token, or without `accountId`, adds **no** `REPORT_GENERATED` record;
+* `POST /audit/events` with `"eventType": "REPORT_GENERATED"` -> **422** (reserved);
+* `POST /audit/redactions` on a run record's sequence (admin token) -> **422**
+  ("service-generated events cannot be redacted");
+* attack (reset first, then run the report once): hide who ran it with
+  `python scripts\db_tool.py --db manual.db edit-actor <reportEventSequence>`, then open
+  `/audit/verify` -> `intact:false`, `HASH_MISMATCH` at that sequence.
+
 ---
 
 ## What to look for (how it works)

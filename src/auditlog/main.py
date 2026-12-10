@@ -26,7 +26,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.event_service = EventService(repository, key)
     app.state.verification_service = VerificationService(repository, key)
-    app.state.report_service = ReportService(repository, app.state.verification_service)
+    app.state.report_service = ReportService(repository, app.state.verification_service, key)
     app.state.redaction_service = RedactionService(repository, key)
     app.state.retention_service = RetentionService(repository, key, settings.retention_days)
     app.state.export_service = ExportService(repository, hmac_protected=key is not None)

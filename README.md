@@ -123,7 +123,7 @@ A browser address bar cannot send these headers: use Swagger (`/docs`), `curl -H
 | Method | Path | Purpose |
 |--------|------|---------|
 | `POST` | `/audit/events` | With `eventType: "ACCOUNT_DATA_ACCESSED"`: record that someone accessed an account. Needs `resourceType: "ACCOUNT"` and `payload.accessType` = `VIEW` / `SEARCH` / `EXPORT`; optional `fields` (names only), `purpose`, `channel`; any other payload key is rejected. |
-| `GET`  | `/audit/reports/account-access` | (auditor) `accountId` (required), `from` (inclusive), `to` (exclusive): who accessed the account, per actor and type, accesses with no purpose, plus a full integrity check of the chain. |
+| `GET`  | `/audit/reports/account-access` | (auditor) `accountId` (required), `from` (inclusive), `to` (exclusive): who accessed the account, per actor and type, accesses with no purpose, plus a full integrity check of the chain. Each run is recorded in the chain as a `REPORT_GENERATED` event naming the auditor. |
 
 There is intentionally **no** update or delete endpoint for events. Redaction and archival are the
 only operations that touch stored rows, they are admin-only, and each leaves an event in the chain.
