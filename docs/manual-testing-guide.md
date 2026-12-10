@@ -244,6 +244,37 @@ with the period. The report's `reportEventSequence` is the sequence number of it
   `python scripts\db_tool.py --db manual.db edit-actor <reportEventSequence>`, then open
   `/audit/verify` -> `intact:false`, `HASH_MISMATCH` at that sequence.
 
+# PART D - roles fail closed, start-up checks, automated gates
+
+## D1. A role that is not configured is refused (403, not "open")
+Stop the server (`Ctrl+C`), then start it **without** `AUDIT_AUDITOR_TOKENS`
+(`set AUDIT_AUDITOR_TOKENS=`), and try:
+* `/audit/events`, `/audit/export`, `/audit/reports/account-access` -> **403**
+* `/audit/verify` -> still **200**
+
+Repeat without `AUDIT_WRITER_TOKEN` -> `POST /audit/events` -> **403**; without
+`AUDIT_ADMIN_TOKEN` -> redaction and retention -> **403**. 401 means "token missing or wrong",
+403 means "that role is not set up on the server".
+
+## D2. Bad configuration stops the server
+```bat
+set AUDIT_AUDITOR_TOKENS=oops
+uvicorn auditlog.main:app_factory --factory --port 8000
+```
+Expect an error mentioning `name:token` and the server does not start. Same for two auditors with
+the same token, or two roles sharing a token (`set AUDIT_WRITER_TOKEN=demo-token`).
+
+## D3. Automated gates (everything above, repeated by machine)
+```bat
+pytest --cov=auditlog --cov-report=term-missing
+ruff check src tests scripts
+mypy
+bandit -q -r src
+python scripts\perf_check.py --count 2000
+```
+Expect: 265 passed, about 98% coverage, ruff/mypy/bandit clean. `perf_check` prints append,
+query, verify and report timings (appends about 50 per second: see `docs/05-testing-and-limitations.md`).
+
 ---
 
 ## What to look for (how it works)
