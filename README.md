@@ -9,7 +9,7 @@ the chain, retention/archival, verifiable exports, and an access report for regu
 
 ---
 
-## The problem in plain words
+## The problem statement
 
 **The situation.** A bank keeps a record of important things that happen: who logged in, who changed a
 customer's details, who looked at a client's account. These records are the proof the bank shows to
@@ -34,7 +34,7 @@ and anyone can see the notebook was altered. This service is that notebook, buil
 
 **The three problems the assignment asks us to solve**
 
-| Scenario | The question in plain words | My answer in short |
+| Scenario | The question | My answer |
 |---|---|---|
 | A | How do we keep a log that nobody can change without it showing? | A hash chain: each record carries a fingerprint of the one before it. |
 | B | Privacy law says we must erase some personal data, and old data must be archived. How do we do that without breaking the proof? | Erase only the value and keep its fingerprint. Archive behind a checkpoint. Let regulators verify an exported file offline. |
