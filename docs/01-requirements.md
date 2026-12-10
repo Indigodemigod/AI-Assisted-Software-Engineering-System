@@ -30,7 +30,7 @@ database -> `GET /audit/verify` reports the first broken record and the violatio
 | 4 | Hash algorithm | SHA-256, optional HMAC-SHA-256 when `AUDIT_HMAC_KEY` is set. | See architecture doc. |
 | 5 | What is hashed | Canonical JSON (sorted keys, no whitespace, UTF-8) of all event fields + `sequence`, `eventId`, `recordedAt`, `prevHash`, `hashVersion`. | Unambiguous encoding, avoids delimiter-injection problems of string concatenation. |
 | 6 | Concurrency | Appends are serialized with a SQLite `BEGIN IMMEDIATE` transaction; `sequence` is the primary key. | A chain is inherently sequential; a fork must be impossible. |
-| 7 | Authentication | Out of scope for Scenario A (documented limitation). Revisited in Scenario C. | Keeps the core focused. |
+| 7 | Authentication | Out of scope for Scenario A (documented limitation). **Resolved in Scenario C:** writer / auditor / admin tokens, see `docs/04-scenario-c-design.md`. | Keeps the core focused; access control was added once the regulator requirement made it necessary. |
 | 8 | Payload types | Any JSON object. Floats are allowed but NaN/Infinity are rejected. | Canonical JSON of floats relies on Python's deterministic `repr`; documented limitation. |
 | 9 | Tail truncation (deleting the newest records) | Not detectable by the chain alone. Documented; mitigation = externally stored head hash/checkpoint. | Fundamental limit of a hash chain without an external anchor. |
 | 10 | Attacker with full DB write access can recompute the whole chain | Mitigated by HMAC key held outside the DB. Without the key, documented as a limitation. | Standard trade-off. |

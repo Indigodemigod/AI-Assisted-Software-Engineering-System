@@ -138,7 +138,7 @@ normal write API (reserved event types), otherwise they could forge that authori
 * `links` grows with the gap between the first and last exported record (`includeLinks=false` omits it,
   at the price of unproven continuity - the verifier says so).
 * Bundles contain all unredacted values: treat as sensitive; the export endpoint is read-only but
-  unauthenticated in this prototype (access control is addressed in Scenario C).
+  restricted to auditor tokens (`X-Auditor-Token`, added in Scenario C).
 
 ---
 

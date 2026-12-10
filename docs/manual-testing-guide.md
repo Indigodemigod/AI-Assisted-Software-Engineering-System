@@ -1,4 +1,4 @@
-# Manual testing guide (Scenario A and B)
+# Manual testing guide (Scenario A, B and access control)
 
 Commands are for **Command Prompt (cmd)**. In PowerShell replace `set X=Y` with `$env:X="Y"` and
 `del` with `Remove-Item`.
@@ -18,8 +18,23 @@ You need **two terminals**, both in the project folder with the venv active
 ```bat
 set AUDIT_DB_PATH=manual.db
 set AUDIT_ADMIN_TOKEN=demo-token
+set AUDIT_WRITER_TOKEN=demo-writer
+set AUDIT_AUDITOR_TOKENS=regulator-1:demo-auditor
 uvicorn auditlog.main:app_factory --factory --port 8000
 ```
+
+**Three roles, three headers** (a role whose variable is not set is refused with 403):
+
+| Role | Header | Token above | Used for |
+|------|--------|-------------|----------|
+| writer | `X-Writer-Token` | `demo-writer` | `POST /audit/events` |
+| auditor | `X-Auditor-Token` | `demo-auditor` | `GET /audit/events`, `GET /audit/export` |
+| admin | `X-Admin-Token` | `demo-token` | redaction, retention |
+
+`GET /audit/verify` needs no token. A browser address bar cannot send headers, so **every
+"open `/audit/events...`" below means**: `python scripts\api_get.py "/audit/events?actorId=alice"`
+(it sends the auditor token and pretty-prints the JSON). In Swagger, paste the token into the
+`x-...-token` field of the endpoint.
 
 **Reset between experiments** (needed after every attack, because a broken chain stays broken):
 `Ctrl+C` in T1, then `del manual.db*`, then start the server again (the env vars stay set in T1).
@@ -38,7 +53,9 @@ You should see 5 records: #1 alice USER_LOGIN, #2 alice RECORD_UPDATED (has `acc
 # PART A - core audit log
 
 ## A1. Write (Swagger)
-`/docs` -> `POST /audit/events` -> Try it out -> Execute. Check the response:
+`/docs` -> `POST /audit/events` -> Try it out -> paste `demo-writer` into `x-writer-token` -> Execute.
+(Without the token you get **401**; with a wrong one **401**; with the auditor or admin token also **401**.)
+Check the response:
 * `sequence` increments; the first record's `prevHash` is 64 zeros; each `prevHash` = previous `hash`;
 * `recordedAt` was set by the server; `occurredAt` defaults to it;
 * `payloadCommitments` has one hash per payload field (this is what the record hash covers).
@@ -49,23 +66,26 @@ Reserved types `FIELD_REDACTED` / `RETENTION_ARCHIVED` are also rejected (422).
 
 Append-only: Swagger lists **no** PUT/PATCH/DELETE routes for events.
 
-## A2. Query (browser address bar)
+## A2. Query (auditor token)
 
-| URL | Expect |
-|-----|--------|
-| `http://127.0.0.1:8000/audit/events` | all 5 |
-| `...?actorId=alice` | #1, #2 |
-| `...?eventType=USER_LOGIN` | #1, #3 |
-| `...?resourceId=acct-1001` | #1, #2, #4 |
-| `...?actorId=bob&resourceId=acct-1001` | #4 |
-| `...?from=2020-01-01T00:00:00Z&to=2030-01-01T00:00:00Z` | all 5 |
-| `...?limit=2` | #1, #2 and `"nextCursor":"2"` |
-| `...?limit=2&cursor=2` | #3, #4, `"nextCursor":"4"` |
-| `...?limit=2&cursor=4` | #5, `"nextCursor":null` |
-| `...?limit=0` or `...?cursor=abc` | 422 |
+Run each path with `python scripts\api_get.py "<path>"`. Also check access control: the same path
+in Swagger **without** a token -> 401; with the writer token -> 401.
+
+| Path | Expect |
+|------|--------|
+| `/audit/events` | all 5 |
+| `/audit/events?actorId=alice` | #1, #2 |
+| `/audit/events?eventType=USER_LOGIN` | #1, #3 |
+| `/audit/events?resourceId=acct-1001` | #1, #2, #4 |
+| `/audit/events?actorId=bob&resourceId=acct-1001` | #4 |
+| `/audit/events?from=2020-01-01T00:00:00Z&to=2030-01-01T00:00:00Z` | all 5 |
+| `/audit/events?limit=2` | #1, #2 and `"nextCursor":"2"` |
+| `/audit/events?limit=2&cursor=2` | #3, #4, `"nextCursor":"4"` |
+| `/audit/events?limit=2&cursor=4` | #5, `"nextCursor":null` |
+| `/audit/events?limit=0` or `/audit/events?cursor=abc` | 422 |
 
 ## A3. Verify the clean chain
-`http://127.0.0.1:8000/audit/verify` ->
+`http://127.0.0.1:8000/audit/verify` (no token needed - open it in the browser) ->
 `{"intact":true,"recordsChecked":5,"scope":"live",...,"headHash":"..."}`
 
 ## A4. Attacks directly on the database
@@ -89,7 +109,8 @@ means that even someone who recomputes the hashes cannot produce a chain that ve
 # PART B - redaction, retention, export
 
 Reset and seed first. The admin endpoints need the header `X-Admin-Token: demo-token`
-(in Swagger: the `x-admin-token` field of each admin endpoint).
+(in Swagger: the `x-admin-token` field of each admin endpoint). Reads (`/audit/events`,
+`/audit/export`) need the auditor token, as explained in section 0.
 
 ## B1. Redaction
 `POST /audit/redactions` with
@@ -121,7 +142,7 @@ That is the difference between a legitimate redaction and evidence tampering.
 ## B2. Export and offline verification
 (After B1, or fresh seed.)
 ```bat
-curl.exe -s "http://127.0.0.1:8000/audit/export?resourceId=acct-1001" -o bundle.json
+curl.exe -s -H "X-Auditor-Token: demo-auditor" "http://127.0.0.1:8000/audit/export?resourceId=acct-1001" -o bundle.json
 python scripts\verify_bundle.py bundle.json
 ```
 Expect `OK: 3 record(s) verified`. Open `bundle.json`: `records` (hash, prevHash, commitments),
@@ -134,7 +155,8 @@ Tamper with the **file** (PowerShell):
 python scripts\verify_bundle.py bundle_bad.json
 ```
 Expect `FAIL: bundleDigest does not match ...` and `FAIL: record N: hash does not match its content`.
-Also try `/audit/export?actorId=bob` and `/audit/export` (no filter -> 422).
+Also try `/audit/export?actorId=bob` and `/audit/export` (no filter -> 422), and the export without
+the auditor header (`curl.exe -s -i "http://127.0.0.1:8000/audit/export?resourceId=acct-1001"` -> 401).
 
 ## B3. Retention
 `POST /audit/retention/archive` with `{"retentionDays": 0}` ("everything older than now") ->

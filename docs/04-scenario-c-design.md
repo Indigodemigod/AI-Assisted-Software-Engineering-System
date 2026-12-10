@@ -83,7 +83,18 @@ Scenario B redaction/retention apply to them without new code.
 | none | - | - | `GET /audit/verify` |
 
 All roles **fail closed**: if the matching variable is not configured the endpoints refuse the
-request (403), exactly as the admin guard already does. Tokens are compared in constant time.
+request (403), exactly as the admin guard already does. A missing or wrong token gives 401. Tokens
+are compared in constant time, and every configured auditor token is compared on each request
+(no early exit), so timing does not reveal which auditor matched.
+
+Safety rules added while building this step (not in the first draft):
+
+* **One token, one role.** The server refuses to start if the admin, writer and auditor tokens are
+  not all different, so a reused secret cannot quietly turn "writer" access into "admin" access.
+* **One token, one auditor.** Two auditors may not share a token, otherwise the name written into
+  the "audit the auditors" record would be unreliable.
+* **Bad configuration stops the server at start-up** (a malformed `AUDIT_AUDITOR_TOKENS` raises an
+  error that never echoes a token value) instead of silently running with a role disabled.
 
 ### 4.3 The report
 

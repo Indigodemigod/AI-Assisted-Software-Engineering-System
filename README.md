@@ -29,10 +29,14 @@ pip install -e .                     # makes the `auditlog` package importable
 # optional: HMAC key so someone with DB write access cannot recompute the chain
 $env:AUDIT_HMAC_KEY = "change-me"
 $env:AUDIT_DB_PATH  = "auditlog.db"        # default: auditlog.db
+# access control (each role is refused until its variable is set - see "Who can call what")
+$env:AUDIT_WRITER_TOKEN   = "change-me-writer"                 # systems that report events
+$env:AUDIT_AUDITOR_TOKENS = "regulator-1:change-me-auditor"    # name:token[,name:token]
+$env:AUDIT_ADMIN_TOKEN    = "change-me-admin"                  # redaction + retention
 uvicorn auditlog.main:app_factory --factory --port 8000
 ```
 
-(cmd.exe: use `set AUDIT_DB_PATH=demo.db` instead of `$env:...`.)
+(cmd.exe: use `set AUDIT_DB_PATH=demo.db` instead of `$env:...`.) The three tokens must all differ.
 
 ## Project structure
 
@@ -45,7 +49,7 @@ src/auditlog/
   api/                      HTTP layer only: one router module per resource
     events.py                 POST/GET /audit/events
     verify.py                 GET /audit/verify
-    dependencies.py           hands services to the handlers
+    dependencies.py           hands services to the handlers; writer/auditor/admin token guards
   schemas/                  request/response models (the API contract)
   services/                 business logic (no FastAPI imports)
     event_service.py          write + query (cursor pagination, validation)
@@ -56,6 +60,8 @@ src/auditlog/
   core/                     pure logic, no I/O
     hashing.py                canonical JSON + SHA-256 / HMAC
     verification.py           chain-walking algorithm
+    access.py                 shape rules for ACCOUNT_DATA_ACCESSED events (Scenario C)
+    auth.py                   constant-time token matching, auditor-token parsing
   errors.py                 domain errors (translated to HTTP in the api layer)
 scripts/                    tamper_demo.py
 tests/
@@ -77,6 +83,21 @@ Interactive API docs: <http://127.0.0.1:8000/docs>
 | `AUDIT_HMAC_KEY` | optional: keyed hashes, so a DB-write attacker cannot recompute the chain |
 | `AUDIT_RETENTION_DAYS` | optional default window for the archive endpoint |
 | `AUDIT_ADMIN_TOKEN` | required for redaction and retention (`X-Admin-Token` header); if unset those endpoints return 403 |
+| `AUDIT_WRITER_TOKEN` | required to write events (`X-Writer-Token` header); if unset writing returns 403 |
+| `AUDIT_AUDITOR_TOKENS` | `name:token,name:token` - one entry per regulator/auditor, each sends their own token in `X-Auditor-Token` to query and export; if unset reading returns 403. A malformed value stops the server at start-up. |
+
+### Who can call what
+
+| Role | Header | Endpoints |
+|------|--------|-----------|
+| writer (the systems that report events) | `X-Writer-Token` | `POST /audit/events` |
+| auditor / regulator | `X-Auditor-Token` | `GET /audit/events`, `GET /audit/export` |
+| admin | `X-Admin-Token` | `POST /audit/redactions`, `POST /audit/retention/archive` |
+| nobody (open) | - | `GET /audit/verify` (returns only integrity status, no event contents) |
+
+Missing or wrong token -> **401**. Role not configured on the server -> **403** (fails closed).
+A browser address bar cannot send these headers: use Swagger (`/docs`), `curl -H`, or
+`python scripts/api_get.py "/audit/events"`.
 
 ## API
 
@@ -101,7 +122,7 @@ only operations that touch stored rows, they are admin-only, and each leaves an 
 Design and trade-offs: `docs/03-scenario-b-design.md`.
 
 ```powershell
-curl -X POST http://127.0.0.1:8000/audit/events -H "Content-Type: application/json" -d '{
+curl -X POST http://127.0.0.1:8000/audit/events -H "Content-Type: application/json" -H "X-Writer-Token: change-me-writer" -d '{
   "eventType": "USER_LOGIN", "actorId": "user-42", "resourceType": "ACCOUNT",
   "resourceId": "acct-1001", "payload": {"ip": "10.0.0.1"}}'
 ```
@@ -114,6 +135,8 @@ assigns `recordedAt`. Both are hashed. Details in `docs/02-architecture.md`.
 ```powershell
 # terminal 1
 $env:AUDIT_DB_PATH = "demo.db"
+$env:AUDIT_WRITER_TOKEN = "demo-writer"
+$env:AUDIT_AUDITOR_TOKENS = "regulator-1:demo-auditor"
 uvicorn auditlog.main:app_factory --factory
 
 # terminal 2
@@ -129,6 +152,8 @@ It writes events, queries, verifies (intact), edits a row **directly in SQLite**
 # terminal 1 (fresh database + admin token)
 $env:AUDIT_DB_PATH = "demo_b.db"
 $env:AUDIT_ADMIN_TOKEN = "demo-token"
+$env:AUDIT_WRITER_TOKEN = "demo-writer"
+$env:AUDIT_AUDITOR_TOKENS = "regulator-1:demo-auditor"
 uvicorn auditlog.main:app_factory --factory
 
 # terminal 2
@@ -142,11 +167,12 @@ both from the checkpoint and in full.
 Verify a bundle yourself (no service needed):
 
 ```powershell
-curl "http://127.0.0.1:8000/audit/export?resourceId=acct-42" -o bundle.json
+curl -H "X-Auditor-Token: demo-auditor" "http://127.0.0.1:8000/audit/export?resourceId=acct-42" -o bundle.json
 python scripts/verify_bundle.py bundle.json        # add --hmac-key SECRET for HMAC deployments
 ```
 
-In the Swagger UI (`/docs`) the admin endpoints show an `x-admin-token` field; paste your token there.
+In the Swagger UI (`/docs`) each protected endpoint shows an `x-writer-token`, `x-auditor-token` or
+`x-admin-token` field; paste the matching token there.
 
 ## Quality gates
 
@@ -162,4 +188,5 @@ bandit -q -r src
 * `docs/01-requirements.md` - normalized requirements, ambiguities, assumptions, task plan
 * `docs/02-architecture.md` - design, data model, hash/chain decisions, trade-offs
 * `docs/03-scenario-b-design.md` - redaction scheme, retention, export: options, decisions, limits
+* `docs/04-scenario-c-design.md` - auditing access to client account data: ambiguities, decisions, roles, report
 * `docs/ai-usage-log.md` - AI traceability (accepted / modified / rejected, with rationale)

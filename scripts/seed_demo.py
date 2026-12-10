@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import urllib.error
 import urllib.request
 
 EVENTS = [
@@ -33,6 +34,7 @@ EVENTS = [
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default="http://127.0.0.1:8000")
+    parser.add_argument("--writer-token", default="demo-writer")
     args = parser.parse_args()
     for event_type, actor, res_type, res_id, payload in EVENTS:
         body = json.dumps(
@@ -48,11 +50,17 @@ def main() -> None:
             f"{args.base}/audit/events",
             data=body,
             method="POST",
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-Writer-Token": args.writer_token},
         )
         # local helper talking to a server the user started themselves
-        with urllib.request.urlopen(req) as resp:  # noqa: S310  # nosec B310
-            rec = json.loads(resp.read())
+        try:
+            with urllib.request.urlopen(req) as resp:  # noqa: S310  # nosec B310
+                rec = json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            raise SystemExit(
+                f"HTTP {exc.code}: {exc.read().decode()}\n"
+                "(401 = wrong writer token, 403 = AUDIT_WRITER_TOKEN is not set on the server)"
+            ) from None
         print(
             f"#{rec['sequence']} {event_type:<18} {actor:<6} {res_id}  hash={rec['hash'][:10]}..."
         )

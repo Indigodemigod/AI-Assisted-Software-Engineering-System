@@ -113,5 +113,5 @@ rows to know if a next page exists.
 | `verify` is O(n) and loads records in batches of 1000 | Fine for a prototype; checkpoints (Scenario B) allow incremental verification. |
 | Float payload values rely on Python's deterministic `repr` for canonicalization | Documented; money amounts should be sent as strings. |
 | SQLite = single writer | Appropriate for a prototype; a production system would use Postgres with a serialized head lock or a single-writer queue. |
-| Authentication is minimal: only redaction/retention need `X-Admin-Token` (fail closed); write/query/verify/export are open | Full access control for reads is addressed in Scenario C. |
+| Authentication is token based: writer (`POST /audit/events`), auditor (query, export), admin (redaction, retention); each role fails closed; `verify` is open (integrity status only) | Tokens live in environment variables, with no expiry, rotation or revocation: acceptable for a prototype, see `docs/04-scenario-c-design.md`. |
 | Verification reports only the *first* violation | Deliberate: after the first break, later results are untrustworthy. |

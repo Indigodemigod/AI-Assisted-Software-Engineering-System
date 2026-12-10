@@ -7,8 +7,6 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from auditlog.config.settings import Settings
-from auditlog.main import create_app
 from auditlog.repositories.database import Database
 from auditlog.repositories.event_repository import EventRepository
 from auditlog.schemas.events import AuditEventIn
@@ -88,10 +86,12 @@ def test_archive_is_repeatable(five_events: TestClient, make_event: MakeEvent) -
     assert five_events.get("/audit/verify", params={"includeArchived": "true"}).json()["intact"]
 
 
-def test_default_window_comes_from_settings(db_path: str, make_event: MakeEvent) -> None:
-    c = TestClient(create_app(Settings(db_path=db_path, admin_token="t", retention_days=0)))
+def test_default_window_comes_from_settings(
+    db_path: str, make_event: MakeEvent, client_factory: Callable[..., TestClient]
+) -> None:
+    c = client_factory(db_path, retention_days=0)
     c.post("/audit/events", json=make_event())
-    r = c.post("/audit/retention/archive", headers={"X-Admin-Token": "t"})
+    r = c.post("/audit/retention/archive", headers=ADMIN_HEADERS)
     assert r.status_code == 200
     assert r.json()["archivedCount"] == 1
 

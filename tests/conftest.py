@@ -12,7 +12,27 @@ from auditlog.config.settings import Settings
 from auditlog.main import create_app
 
 ADMIN_TOKEN = "test-admin-token"
+WRITER_TOKEN = "test-writer-token"
+AUDITOR_NAME = "regulator-1"
+AUDITOR_TOKEN = "test-auditor-token"
 ADMIN_HEADERS = {"X-Admin-Token": ADMIN_TOKEN}
+WRITER_HEADERS = {"X-Writer-Token": WRITER_TOKEN}
+AUDITOR_HEADERS = {"X-Auditor-Token": AUDITOR_TOKEN}
+# What the default test client sends on every request: it may write and read, but must pass the
+# admin header explicitly (as before) so privileged calls stay visible in each test.
+DEFAULT_HEADERS = {**WRITER_HEADERS, **AUDITOR_HEADERS}
+
+
+def make_settings(db_path: str, **overrides: Any) -> Settings:
+    """Settings with all roles configured; pass e.g. ``admin_token=None`` to switch one off."""
+    values: dict[str, Any] = {
+        "db_path": db_path,
+        "admin_token": ADMIN_TOKEN,
+        "writer_token": WRITER_TOKEN,
+        "auditor_tokens": {AUDITOR_NAME: AUDITOR_TOKEN},
+    }
+    values.update(overrides)
+    return Settings(**values)
 
 
 @pytest.fixture
@@ -21,8 +41,25 @@ def db_path(tmp_path: Path) -> str:
 
 
 @pytest.fixture
-def client(db_path: str) -> TestClient:
-    return TestClient(create_app(Settings(db_path=db_path, admin_token=ADMIN_TOKEN)))
+def client_factory() -> Callable[..., TestClient]:
+    """Build a client (with writer + auditor headers) for custom settings."""
+
+    def _make(db_path: str, **overrides: Any) -> TestClient:
+        app = create_app(make_settings(db_path, **overrides))
+        return TestClient(app, headers=DEFAULT_HEADERS)
+
+    return _make
+
+
+@pytest.fixture
+def client(db_path: str, client_factory: Callable[..., TestClient]) -> TestClient:
+    return client_factory(db_path)
+
+
+@pytest.fixture
+def anon_client(db_path: str) -> TestClient:
+    """Same configuration as ``client`` (same database) but sends no tokens at all."""
+    return TestClient(create_app(make_settings(db_path)))
 
 
 @pytest.fixture

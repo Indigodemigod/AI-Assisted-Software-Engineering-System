@@ -157,12 +157,9 @@ def test_export_includes_archived_records(populated: TestClient) -> None:
 
 
 def test_hmac_bundle_needs_the_key_to_check_record_hashes(
-    db_path: str, make_event: MakeEvent
+    db_path: str, make_event: MakeEvent, client_factory: Callable[..., TestClient]
 ) -> None:
-    from auditlog.config.settings import Settings
-    from auditlog.main import create_app
-
-    c = TestClient(create_app(Settings(db_path=db_path, hmac_key=b"k")))
+    c = client_factory(db_path, hmac_key=b"k")
     for _ in range(2):
         c.post("/audit/events", json=make_event())
     bundle = _export(c, resourceId="acct-1")

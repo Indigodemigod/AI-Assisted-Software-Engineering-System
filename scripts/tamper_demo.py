@@ -4,6 +4,8 @@ Usage (two terminals):
 
     # terminal 1 - start a fresh server
     set AUDIT_DB_PATH=demo.db            (PowerShell: $env:AUDIT_DB_PATH="demo.db")
+    set AUDIT_WRITER_TOKEN=demo-writer
+    set AUDIT_AUDITOR_TOKENS=regulator-1:demo-auditor
     uvicorn auditlog.main:app_factory --factory
 
     # terminal 2
@@ -18,17 +20,26 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+import urllib.error
 import urllib.request
 
 
-def call(base: str, method: str, path: str, body: dict | None = None) -> dict:
+def call(
+    base: str, method: str, path: str, body: dict | None = None, headers: dict | None = None
+) -> dict:
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(  # noqa: S310
-        base + path, data=data, method=method, headers={"Content-Type": "application/json"}
-    )
+    all_headers = {"Content-Type": "application/json", **(headers or {})}
+    req = urllib.request.Request(base + path, data=data, method=method, headers=all_headers)  # noqa: S310
     # local demo tool talking to a server the user started themselves (http://127.0.0.1)
-    with urllib.request.urlopen(req) as resp:  # noqa: S310  # nosec B310
-        return json.loads(resp.read())
+    try:
+        with urllib.request.urlopen(req) as resp:  # noqa: S310  # nosec B310
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        raise SystemExit(
+            f"{method} {path} -> HTTP {exc.code}: {exc.read().decode()}\n"
+            "(401 = wrong token, 403 = that role is not configured on the server; "
+            "see the start-up commands at the top of this file)"
+        ) from None
 
 
 def main() -> None:
@@ -36,7 +47,11 @@ def main() -> None:
     parser.add_argument("--base", default="http://127.0.0.1:8000")
     parser.add_argument("--db", required=True, help="path to the SQLite file used by the server")
     parser.add_argument("--target", type=int, default=3, help="sequence number to tamper with")
+    parser.add_argument("--writer-token", default="demo-writer")
+    parser.add_argument("--auditor-token", default="demo-auditor")
     args = parser.parse_args()
+    writer = {"X-Writer-Token": args.writer_token}
+    auditor = {"X-Auditor-Token": args.auditor_token}
 
     for i in range(1, 6):
         call(
@@ -50,10 +65,11 @@ def main() -> None:
                 "resourceId": f"acct-{i}",
                 "payload": {"field": "balance", "newValue": i * 100},
             },
+            writer,
         )
     print("1. wrote 5 events")
 
-    page = call(args.base, "GET", "/audit/events?actorId=user-1&limit=10")
+    page = call(args.base, "GET", "/audit/events?actorId=user-1&limit=10", headers=auditor)
     print(f"2. query actorId=user-1 -> {len(page['items'])} events")
 
     print("3. verify (before tampering):", json.dumps(call(args.base, "GET", "/audit/verify")))

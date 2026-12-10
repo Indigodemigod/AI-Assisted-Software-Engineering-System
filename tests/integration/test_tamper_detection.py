@@ -165,9 +165,9 @@ def test_known_limitation_tail_truncation_is_not_detected(
 
 # ------------------------------------------------------------------ HMAC hardening
 def test_hmac_prevents_attacker_from_recomputing_a_consistent_chain(
-    db_path: str, make_event: MakeEvent
+    db_path: str, make_event: MakeEvent, client_factory: Callable[..., TestClient]
 ) -> None:
-    client = TestClient(create_app(Settings(db_path=db_path, hmac_key=b"server-secret")))
+    client = client_factory(db_path, hmac_key=b"server-secret")
     for _ in range(3):
         client.post("/audit/events", json=make_event())
     assert _verify(client)["intact"] is True
@@ -190,8 +190,10 @@ def test_hmac_prevents_attacker_from_recomputing_a_consistent_chain(
     assert result["violation"] == "HASH_MISMATCH"
 
 
-def test_verifying_with_the_wrong_key_fails(db_path: str, make_event: MakeEvent) -> None:
-    writer = TestClient(create_app(Settings(db_path=db_path, hmac_key=b"right")))
+def test_verifying_with_the_wrong_key_fails(
+    db_path: str, make_event: MakeEvent, client_factory: Callable[..., TestClient]
+) -> None:
+    writer = client_factory(db_path, hmac_key=b"right")
     writer.post("/audit/events", json=make_event())
     reader = TestClient(create_app(Settings(db_path=db_path, hmac_key=b"wrong")))
     assert _verify(reader)["intact"] is False

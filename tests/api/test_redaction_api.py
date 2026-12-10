@@ -6,9 +6,6 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from auditlog.config.settings import Settings
-from auditlog.main import create_app
-
 MakeEvent = Callable[..., dict[str, Any]]
 ADMIN_HEADERS = {"X-Admin-Token": "test-admin-token"}  # matches the `client` fixture's settings
 
@@ -101,9 +98,9 @@ def test_redaction_requires_the_admin_token(with_pii: TestClient) -> None:
 
 
 def test_redaction_is_refused_when_no_admin_token_is_configured(
-    db_path: str, make_event: MakeEvent
+    db_path: str, make_event: MakeEvent, client_factory: Callable[..., TestClient]
 ) -> None:
-    open_client = TestClient(create_app(Settings(db_path=db_path)))  # no admin token configured
+    open_client = client_factory(db_path, admin_token=None)  # no admin token configured
     open_client.post("/audit/events", json=make_event())
     body = {"sequence": 1, "fields": ["ip"], "reason": "r", "actorId": "x"}
     r = open_client.post("/audit/redactions", json=body, headers=ADMIN_HEADERS)

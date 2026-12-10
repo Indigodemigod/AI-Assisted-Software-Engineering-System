@@ -11,7 +11,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from auditlog.api.dependencies import get_event_service
+from auditlog.api.dependencies import get_event_service, require_auditor, require_writer
 from auditlog.errors import InvalidQueryError, InvalidRequestError
 from auditlog.schemas.events import AuditEventIn, AuditEventOut, EventPage
 from auditlog.services.event_service import MAX_PAGE_SIZE, EventService
@@ -21,16 +21,21 @@ router = APIRouter(prefix="/audit", tags=["events"])
 EventServiceDep = Annotated[EventService, Depends(get_event_service)]
 
 
-@router.post("/events", response_model=AuditEventOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/events",
+    response_model=AuditEventOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_writer)],
+)
 def write_event(event: AuditEventIn, service: EventServiceDep) -> dict[str, Any]:
-    """Append an event. ``recordedAt`` is always assigned by the server."""
+    """Append an event (writer token). ``recordedAt`` is always assigned by the server."""
     try:
         return service.write_event(event)
     except InvalidRequestError as exc:
         raise HTTPException(422, str(exc)) from None
 
 
-@router.get("/events", response_model=EventPage)
+@router.get("/events", response_model=EventPage, dependencies=[Depends(require_auditor)])
 def query_events(
     service: EventServiceDep,
     actorId: str | None = None,  # noqa: N803
@@ -43,7 +48,7 @@ def query_events(
     cursor: str | None = None,
     includeArchived: bool = False,  # noqa: N803
 ) -> EventPage:
-    """Filter by any combination of fields. ``from`` is inclusive, ``to`` exclusive.
+    """Query events (auditor token). ``from`` is inclusive, ``to`` exclusive.
 
     Archived records are excluded unless ``includeArchived=true``.
     """
