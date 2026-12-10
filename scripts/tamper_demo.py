@@ -26,7 +26,8 @@ def call(base: str, method: str, path: str, body: dict | None = None) -> dict:
     req = urllib.request.Request(  # noqa: S310
         base + path, data=data, method=method, headers={"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(req) as resp:  # noqa: S310
+    # local demo tool talking to a server the user started themselves (http://127.0.0.1)
+    with urllib.request.urlopen(req) as resp:  # noqa: S310  # nosec B310
         return json.loads(resp.read())
 
 

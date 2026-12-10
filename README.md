@@ -69,15 +69,36 @@ Dependency direction: `api -> services -> repositories -> core` (schemas and con
 
 Interactive API docs: <http://127.0.0.1:8000/docs>
 
-## API (Scenario A)
+## Configuration (environment variables)
+
+| Variable | Purpose |
+|----------|---------|
+| `AUDIT_DB_PATH` | SQLite file (default `auditlog.db`) |
+| `AUDIT_HMAC_KEY` | optional: keyed hashes, so a DB-write attacker cannot recompute the chain |
+| `AUDIT_RETENTION_DAYS` | optional default window for the archive endpoint |
+| `AUDIT_ADMIN_TOKEN` | required for redaction and retention (`X-Admin-Token` header); if unset those endpoints return 403 |
+
+## API
+
+**Scenario A**
 
 | Method | Path | Purpose |
 |--------|------|---------|
 | `POST` | `/audit/events` | Append an event (201). |
-| `GET`  | `/audit/events` | Query: `actorId`, `resourceType`, `resourceId`, `eventType`, `from` (inclusive), `to` (exclusive), `limit` (1-200, default 50), `cursor`. |
-| `GET`  | `/audit/verify` | Walk the whole chain; report `intact` or the first violation. |
+| `GET`  | `/audit/events` | Query: `actorId`, `resourceType`, `resourceId`, `eventType`, `from` (inclusive), `to` (exclusive), `limit` (1-200, default 50), `cursor`, `includeArchived`. |
+| `GET`  | `/audit/verify` | Walk the chain; report `intact` or the first violation. Default starts at the archive checkpoint; `includeArchived=true` verifies from the first record. |
 
-There is intentionally **no** update or delete endpoint.
+**Scenario B**
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `POST` | `/audit/redactions` | (admin) Erase chosen payload fields of one record; chain stays valid; recorded as a `FIELD_REDACTED` event. |
+| `POST` | `/audit/retention/archive` | (admin) Archive records older than `retentionDays`; writes a checkpoint + `RETENTION_ARCHIVED` event. |
+| `GET`  | `/audit/export` | Verifiable bundle of all records for `actorId` and/or `resourceId` (live + archived). |
+
+There is intentionally **no** update or delete endpoint for events. Redaction and archival are the
+only operations that touch stored rows, they are admin-only, and each leaves an event in the chain.
+Design and trade-offs: `docs/03-scenario-b-design.md`.
 
 ```powershell
 curl -X POST http://127.0.0.1:8000/audit/events -H "Content-Type: application/json" -d '{
@@ -102,6 +123,31 @@ python scripts/tamper_demo.py --db demo.db
 It writes events, queries, verifies (intact), edits a row **directly in SQLite**, and verifies again
 (reports `HASH_MISMATCH` at the tampered sequence).
 
+## The Scenario B demo (redaction, retention, export)
+
+```powershell
+# terminal 1 (fresh database + admin token)
+$env:AUDIT_DB_PATH = "demo_b.db"
+$env:AUDIT_ADMIN_TOKEN = "demo-token"
+uvicorn auditlog.main:app_factory --factory
+
+# terminal 2
+python scripts/scenario_b_demo.py --token demo-token
+```
+
+(cmd.exe: `set AUDIT_ADMIN_TOKEN=demo-token`.) It redacts an account number and shows `verify` still
+passes, exports a bundle and verifies it offline, then archives everything and shows `verify` passes
+both from the checkpoint and in full.
+
+Verify a bundle yourself (no service needed):
+
+```powershell
+curl "http://127.0.0.1:8000/audit/export?resourceId=acct-42" -o bundle.json
+python scripts/verify_bundle.py bundle.json        # add --hmac-key SECRET for HMAC deployments
+```
+
+In the Swagger UI (`/docs`) the admin endpoints show an `x-admin-token` field; paste your token there.
+
 ## Quality gates
 
 ```powershell
@@ -115,4 +161,5 @@ bandit -q -r src
 
 * `docs/01-requirements.md` - normalized requirements, ambiguities, assumptions, task plan
 * `docs/02-architecture.md` - design, data model, hash/chain decisions, trade-offs
+* `docs/03-scenario-b-design.md` - redaction scheme, retention, export: options, decisions, limits
 * `docs/ai-usage-log.md` - AI traceability (accepted / modified / rejected, with rationale)

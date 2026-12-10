@@ -25,7 +25,9 @@ Dependency direction: `api -> services -> repositories -> core`.
   inside the transaction, so the repository stays unaware of hashing while appends stay atomic.
 * `services/` - orchestrate: build the record and hash it, paginate, validate cursors and filters.
 * `api/` - thin handlers only; every endpoint is a few lines that delegate to a service.
-* `config/settings.py` - `AUDIT_DB_PATH`, `AUDIT_HMAC_KEY`.
+* `config/settings.py` - `AUDIT_DB_PATH`, `AUDIT_HMAC_KEY`, `AUDIT_RETENTION_DAYS`, `AUDIT_ADMIN_TOKEN`.
+* Scenario B adds `core/commitments.py`, `core/records.py` (record construction), and the
+  `redaction_`, `retention_`, `export_service.py` services with matching routers.
 
 ## Data model (`audit_events`)
 
@@ -33,9 +35,11 @@ Dependency direction: `api -> services -> repositories -> core`.
 |--------|-------|
 | `sequence` | INTEGER PRIMARY KEY, 1,2,3... gap-free; position in the chain |
 | `event_id` | UUID, unique |
-| `hash_version` | version of the hashing scheme (currently 1) |
+| `hash_version` | version of the hashing scheme (currently 2) |
 | `event_type`, `actor_id`, `resource_type`, `resource_id` | event fields |
-| `payload` | canonical JSON text |
+| `payload` | canonical JSON text of the values (a redacted field is removed) |
+| `payload_salts` | per-field random salts (removed together with the value on redaction) |
+| `payload_commitments` | per-field `SHA-256(salt:value)`; **this is what the hash covers** |
 | `occurred_at` | caller-supplied (or = recorded_at) UTC `YYYY-MM-DDTHH:MM:SS.ffffffZ` |
 | `recorded_at` | server-assigned UTC, same format |
 | `prev_hash` | hash of record `sequence-1`, or 64 zeros (genesis) for the first |
@@ -47,7 +51,15 @@ Indexes support the query filters: `(actor_id, sequence)`, `(resource_type, reso
 ## Hash and chain design
 
 **Hashed content** = canonical JSON of
-`{hashVersion, sequence, eventId, eventType, actorId, resourceType, resourceId, payload, occurredAt, recordedAt, prevHash}`.
+`{hashVersion, sequence, eventId, eventType, actorId, resourceType, resourceId, payloadCommitments, occurredAt, recordedAt, prevHash}`.
+
+*Hash version 2 (Scenario B)*: the raw payload is not hashed directly. Each top-level field is
+hashed through a salted commitment so values can be redacted without breaking the chain (details
+and trade-offs in `docs/03-scenario-b-design.md`). Version 1 hashed the raw payload; the prototype
+has no v1 data, so there is no migration.
+
+Scenario B tables: `audit_events_archive` (same columns + `archived_at`) and `chain_checkpoints`
+(`through_sequence`, `through_hash`, `record_count`, `cutoff`, `created_at`).
 
 * *Canonical JSON*: sorted keys, `(",", ":")` separators, UTF-8, no NaN/Infinity. Two equal
   payloads always serialize identically regardless of key order.
@@ -65,7 +77,8 @@ A plain hash chain only proves *consistency*. Someone with write access to the d
 record N and recompute every later hash, and the chain looks valid again. With HMAC the attacker
 needs the secret key, which is kept outside the database (environment/secret manager).
 Trade-off: verification requires the key, so third parties cannot verify HMAC chains
-(the Scenario B export therefore needs a separate, key-less proof design).
+(the Scenario B export therefore also carries key-less evidence - salted commitments, chain links
+and a bundle digest - and the verifier warns when record hashes could not be recomputed).
 
 ## Timestamp decision
 Caller-supplied `occurredAt` (optional) **and** server-assigned `recordedAt`. Caller clocks can be
@@ -100,5 +113,5 @@ rows to know if a next page exists.
 | `verify` is O(n) and loads records in batches of 1000 | Fine for a prototype; checkpoints (Scenario B) allow incremental verification. |
 | Float payload values rely on Python's deterministic `repr` for canonicalization | Documented; money amounts should be sent as strings. |
 | SQLite = single writer | Appropriate for a prototype; a production system would use Postgres with a serialized head lock or a single-writer queue. |
-| No authentication/authorization yet | Addressed in Scenario C (access control for report endpoints). |
+| Authentication is minimal: only redaction/retention need `X-Admin-Token` (fail closed); write/query/verify/export are open | Full access control for reads is addressed in Scenario C. |
 | Verification reports only the *first* violation | Deliberate: after the first break, later results are untrustworthy. |

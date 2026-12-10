@@ -35,6 +35,18 @@ database -> `GET /audit/verify` reports the first broken record and the violatio
 | 9 | Tail truncation (deleting the newest records) | Not detectable by the chain alone. Documented; mitigation = externally stored head hash/checkpoint. | Fundamental limit of a hash chain without an external anchor. |
 | 10 | Attacker with full DB write access can recompute the whole chain | Mitigated by HMAC key held outside the DB. Without the key, documented as a limitation. | Standard trade-off. |
 
+## 3b. Scenario B requirements (summary - full design in `docs/03-scenario-b-design.md`)
+
+| ID | Requirement | Acceptance criteria |
+|----|-------------|---------------------|
+| B1 | Retention: archive records older than a configurable window | `POST /audit/retention/archive`; window from request or `AUDIT_RETENTION_DAYS`; `verify` reports **no** break afterwards; full verification still possible. |
+| B2 | Structured redaction without breaking the chain | Value erased, `verify` still `intact`, erasure itself recorded and tamper-evident; silent erasure detected. |
+| B3 | Bulk export by `resourceId` or `actorId` as a verifiable bundle | `GET /audit/export`; `scripts/verify_bundle.py` detects an altered bundle without the service. |
+
+Ambiguities decided: retention applies to `recordedAt` (server time, not caller-controlled);
+archived data is kept (soft delete) rather than destroyed; redaction granularity is top-level
+payload fields; redaction/retention are admin-only (fail closed without `AUDIT_ADMIN_TOKEN`).
+
 ## 4. Task decomposition (with dependencies)
 
 ```
