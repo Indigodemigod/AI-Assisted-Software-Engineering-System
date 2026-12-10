@@ -63,13 +63,13 @@ Total **265 tests**.
 
 ### 1.7 Performance check (measured on the development laptop, Windows, SQLite file on local disk)
 
-| Operation | 2,000 events | 5,000 events | Growth |
-|-----------|--------------|--------------|--------|
-| Append (one transaction + disk flush each) | 48 events/s | 50 events/s | constant per append |
-| Query, one page of 200 (indexed filter) | 5 ms | 10 ms | index-friendly, cursor-based |
-| Query, last page by cursor | 5 ms | 6 ms | constant (no offset scan) |
-| Verify the whole chain | 58 ms | 141 ms | linear, about 28 us per record |
-| Report for one account + full verify | 81 ms | 168 ms | dominated by the verify |
+| Operation | 2,000 events | 5,000 events | 10,000 events | Growth |
+|-----------|--------------|--------------|---------------|--------|
+| Append (one transaction + disk flush each) | 48 events/s | 50 events/s | 51 events/s | constant per append |
+| Query, one page of 200 (indexed filter) | 5 ms | 10 ms | 14 ms | index-friendly, cursor-based |
+| Query, last page by cursor | 5 ms | 6 ms | 8 ms | roughly constant (no offset scan) |
+| Verify the whole chain | 58 ms | 141 ms | 327 ms | linear, about 30 us per record |
+| Report for one account + full verify | 81 ms | 168 ms | 338 ms | dominated by the verify |
 
 **Reading the numbers.** Reads are cheap. **Writes are slow: about 20 ms each.** That is not an
 accident: SQLite runs in WAL mode with the default `synchronous=FULL`, so every append is flushed to
@@ -100,7 +100,7 @@ auditors), with the exact expected result for each step.
 | L1 | **Tail truncation is undetectable** by the chain alone: deleting the newest records leaves a shorter but valid chain | Recent events can vanish unnoticed | Periodically store the head hash somewhere the DB admin cannot edit (the report and verify both return `headHash` for this) | A |
 | L2 | Without `AUDIT_HMAC_KEY`, someone who can write the database can edit a record and **recompute every later hash** | A skilled insider can forge a consistent chain | Set `AUDIT_HMAC_KEY`, kept outside the database. Trade-off: third parties then cannot recompute record hashes | A |
 | L3 | A DBA can replace the **whole** database with a different valid one | Wholesale rewrite | External anchoring of the head hash | A |
-| L4 | Verification is **O(n)** | 5,000 records = 141 ms; millions would be slow | Incremental verification from checkpoints | A |
+| L4 | Verification is **O(n)** | 10,000 records = 327 ms; millions would take minutes | Incremental verification from checkpoints | A |
 | L5 | Append throughput is **about 50 events/s** (every write is flushed to disk) | Not suitable for very high event rates | See 1.7 | A |
 | L6 | SQLite allows **one writer** | Single node only | PostgreSQL + serialized head lock or single-writer queue | A |
 | L7 | Floats in payloads rely on Python's deterministic `repr` | A different language re-deriving the hash could differ | Send money as strings | A |
