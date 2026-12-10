@@ -1,6 +1,6 @@
 # Audit Log Service: tamper-evident, append-only
 
-**Assignment:** Charles Schwab, AI-Assisted Software Engineering System (Audit Log Service).
+**Assignment:** AI-Assisted Software Engineering System (Audit Log Service).
 **Author:** Sarthak Shandilya. **Stack:** Python 3.11, FastAPI, SQLite. 265 automated tests, 98% coverage.
 
 A small HTTP service that stores audit events in an append-only log and lets anyone **detect** later
