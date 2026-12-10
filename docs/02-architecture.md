@@ -1,0 +1,95 @@
+# 02 - Architecture (Scenario A)
+
+## Components
+
+```
+HTTP client
+   |
+FastAPI app (main.py)  -- validation via Pydantic models (schemas.py)
+   |            \
+AuditStore       verify_records (verification.py)   <- pure logic, no I/O
+(storage.py)               |
+   |                       v
+SQLite file  ----->  hashing.py (canonical JSON, SHA-256 / HMAC-SHA-256)  <- pure functions
+```
+
+* `hashing.py` - pure functions. Easy to unit test, the only place the hash format is defined.
+* `storage.py` - SQLite repository. The only code that writes; it exposes `append` but no update/delete.
+* `verification.py` - consumes any iterable of records, so it is testable without a database.
+* `main.py` - thin HTTP layer / application factory.
+
+## Data model (`audit_events`)
+
+| Column | Notes |
+|--------|-------|
+| `sequence` | INTEGER PRIMARY KEY, 1,2,3... gap-free; position in the chain |
+| `event_id` | UUID, unique |
+| `hash_version` | version of the hashing scheme (currently 1) |
+| `event_type`, `actor_id`, `resource_type`, `resource_id` | event fields |
+| `payload` | canonical JSON text |
+| `occurred_at` | caller-supplied (or = recorded_at) UTC `YYYY-MM-DDTHH:MM:SS.ffffffZ` |
+| `recorded_at` | server-assigned UTC, same format |
+| `prev_hash` | hash of record `sequence-1`, or 64 zeros (genesis) for the first |
+| `hash` | hash of this record's content |
+
+Indexes support the query filters: `(actor_id, sequence)`, `(resource_type, resource_id, sequence)`,
+`(event_type, sequence)`, `(occurred_at)`.
+
+## Hash and chain design
+
+**Hashed content** = canonical JSON of
+`{hashVersion, sequence, eventId, eventType, actorId, resourceType, resourceId, payload, occurredAt, recordedAt, prevHash}`.
+
+* *Canonical JSON*: sorted keys, `(",", ":")` separators, UTF-8, no NaN/Infinity. Two equal
+  payloads always serialize identically regardless of key order.
+* *Why JSON and not string concatenation*: concatenation is ambiguous (`"ab"+"c"` vs `"a"+"bc"`);
+  there is a test for this.
+* *Why `prevHash`, `sequence` and `eventId` are inside the hash*: the link, the position and the
+  identity are all tamper-evident; reordering or renumbering is detected.
+* *Algorithm*: **SHA-256** (collision resistant, standard library, universally verifiable).
+  Optional **HMAC-SHA-256** if `AUDIT_HMAC_KEY` is set.
+* *`hashVersion`* is hashed too so the scheme can evolve unambiguously.
+* *Genesis*: `prevHash` of the first record = 64 zeros.
+
+### Why optional HMAC
+A plain hash chain only proves *consistency*. Someone with write access to the database can edit
+record N and recompute every later hash, and the chain looks valid again. With HMAC the attacker
+needs the secret key, which is kept outside the database (environment/secret manager).
+Trade-off: verification requires the key, so third parties cannot verify HMAC chains
+(the Scenario B export therefore needs a separate, key-less proof design).
+
+## Timestamp decision
+Caller-supplied `occurredAt` (optional) **and** server-assigned `recordedAt`. Caller clocks can be
+wrong or malicious, so ordering and retention rely on `sequence`/`recordedAt`, while queries by
+time use `occurredAt` ("when did it happen").
+
+## Violation types (first violation wins)
+
+| Violation | Meaning | Typical cause |
+|-----------|---------|---------------|
+| `SEQUENCE_GAP` | sequence is not previous+1 | record deleted, inserted or renumbered |
+| `HASH_MISMATCH` | recomputed hash differs from stored hash | any hashed field edited |
+| `PREV_HASH_MISMATCH` | `prevHash` differs from previous record's hash | edited record *and* recomputed its hash (caught at the next record) |
+
+## Concurrency
+`append` runs `BEGIN IMMEDIATE` -> read head -> insert -> `COMMIT`. SQLite allows one writer at a
+time, so two writers cannot both extend the same head. `sequence` PRIMARY KEY is a second safety
+net. Tested with 8 threads x 60 appends (chain stays intact, sequences unique and gap-free).
+
+## Pagination
+Cursor-based on `sequence` (`cursor` = last sequence seen). Stable under concurrent appends (no
+skipped/duplicated rows, unlike offset paging) and index-friendly. The server fetches `limit+1`
+rows to know if a next page exists.
+
+## Trade-offs and limitations (Scenario A)
+
+| Limitation | Why / mitigation |
+|-----------|------------------|
+| **Tail truncation is undetectable** from the chain alone | Fundamental to hash chains. Mitigation: periodically publish/store the head hash (checkpoint) somewhere the DB admin cannot edit. Test documents the behaviour. |
+| Attacker with DB access *and* no HMAC key configured can rebuild the chain | Configure `AUDIT_HMAC_KEY`. |
+| DB admin can drop/replace the whole database | Out of scope; needs external anchoring. |
+| `verify` is O(n) and loads records in batches of 1000 | Fine for a prototype; checkpoints (Scenario B) allow incremental verification. |
+| Float payload values rely on Python's deterministic `repr` for canonicalization | Documented; money amounts should be sent as strings. |
+| SQLite = single writer | Appropriate for a prototype; a production system would use Postgres with a serialized head lock or a single-writer queue. |
+| No authentication/authorization yet | Addressed in Scenario C (access control for report endpoints). |
+| Verification reports only the *first* violation | Deliberate: after the first break, later results are untrustworthy. |
