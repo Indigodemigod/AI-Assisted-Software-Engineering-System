@@ -1,33 +1,75 @@
-# 02 - Architecture (Scenario A)
+# 02 - Architecture (Scenarios A, B and C)
 
 ## Components
 
 ```
 HTTP client
    |
-api/            routers (events.py, verify.py) - parse request, call a service, map errors to HTTP
-   |            schemas/ = request/response models
-services/       EventService, VerificationService - business logic, no FastAPI imports
+api/            one router per resource + dependencies.py (token guards). Parse the request,
+   |            call a service, map domain errors to HTTP status codes. No business logic.
+   |            schemas/ = request/response models (the API contract)
+services/       business logic, no FastAPI imports
+   |              event_service        write (validate, build, append) and query
+   |              verification_service chain verification (live / full)
+   |              redaction_service    erase fields, record the erasure in the chain
+   |              retention_service    archive a prefix, write checkpoint + anchor event
+   |              export_service       self-contained verifiable bundle
+   |              report_service       account-access report + audit-the-auditors
+repositories/   EventRepository + Database - SQLite only, no hashing or HTTP knowledge
    |
-repositories/   EventRepository + Database - SQLite only, no hashing knowledge
-   |
-core/           hashing.py, verification.py - pure functions, no I/O
+core/           pure functions, no I/O
+                  hashing, commitments, records, verification   (A and B)
+                  access, access_report, auth                    (C)
 config/         Settings (environment variables)
 main.py         wires everything together (create_app)
 ```
 
-Dependency direction: `api -> services -> repositories -> core`.
+Dependency direction: `api -> services -> repositories -> core` (schemas and config are shared).
+The rule that makes the code easy to test and to explain: **anything that decides something is
+pure and lives in `core/`; anything that touches the disk lives in `repositories/`; services only
+connect the two; handlers only translate HTTP.**
 
-* `core/hashing.py` - pure functions. Easy to unit test, the only place the hash format is defined.
-* `core/verification.py` - consumes any iterable of records, so it is testable without a database.
-* `repositories/event_repository.py` - the only code that writes; it exposes `append` but no
-  update/delete. `append` takes a callback that builds the next record from the current chain head
-  inside the transaction, so the repository stays unaware of hashing while appends stay atomic.
-* `services/` - orchestrate: build the record and hash it, paginate, validate cursors and filters.
-* `api/` - thin handlers only; every endpoint is a few lines that delegate to a service.
-* `config/settings.py` - `AUDIT_DB_PATH`, `AUDIT_HMAC_KEY`, `AUDIT_RETENTION_DAYS`, `AUDIT_ADMIN_TOKEN`.
-* Scenario B adds `core/commitments.py`, `core/records.py` (record construction), and the
-  `redaction_`, `retention_`, `export_service.py` services with matching routers.
+| Module | Responsibility |
+|--------|----------------|
+| `core/hashing.py` | The only place the hash format is defined (canonical JSON, SHA-256 / HMAC). |
+| `core/commitments.py` | Per-field salted commitments, so a value can be redacted without changing the hash. |
+| `core/records.py` | Builds the next chain record; defines the reserved event types. |
+| `core/verification.py` | Walks any iterable of records and reports the first violation; no database needed. |
+| `core/access.py` | Fixed shape of an `ACCOUNT_DATA_ACCESSED` event (Scenario C). |
+| `core/access_report.py` | Counts per actor / access type, accesses without a purpose (Scenario C). |
+| `core/auth.py` | Constant-time token comparison; parsing of `AUDIT_AUDITOR_TOKENS`. |
+| `repositories/event_repository.py` | The only code that writes. It exposes `append` but no update or delete of events. `append` takes a callback that builds the next record from the current chain head **inside the transaction**, so the repository stays unaware of hashing while appends stay atomic. Redaction and archiving are the only operations that touch stored rows. |
+| `config/settings.py` | `AUDIT_DB_PATH`, `AUDIT_HMAC_KEY`, `AUDIT_RETENTION_DAYS`, `AUDIT_ADMIN_TOKEN`, `AUDIT_WRITER_TOKEN`, `AUDIT_AUDITOR_TOKENS`. Refuses to start on contradictory token settings. |
+
+## API design
+
+| Endpoint | Role needed | Scenario | Purpose |
+|----------|-------------|----------|---------|
+| `POST /audit/events` | writer | A, C | Append an event (201). Server assigns `recordedAt`. `ACCOUNT_DATA_ACCESSED` events are shape-checked. |
+| `GET /audit/events` | auditor | A | Filter by actor, resource, type, time (`from` inclusive, `to` exclusive); cursor pagination. |
+| `GET /audit/verify` | none | A, B | Walk the chain. `includeArchived=true` verifies from the first record. |
+| `POST /audit/redactions` | admin | B | Erase chosen payload fields of one record; chain stays valid. |
+| `POST /audit/retention/archive` | admin | B | Archive records older than a window; checkpoint + anchor event. |
+| `GET /audit/export` | auditor | B | Verifiable bundle for an `actorId` and/or `resourceId` (live + archived). |
+| `GET /audit/reports/account-access` | auditor | C | Who accessed an account, plus an integrity proof; the run is logged. |
+
+Status codes: 201 created, 200 ok, 401 missing/wrong token, 403 role not configured (fails closed),
+404 unknown record, 422 invalid input. There is deliberately **no** update or delete endpoint for
+events.
+
+## Access control (Scenario C)
+
+Three roles, each with its own header, each failing closed when its environment variable is unset:
+writer (`X-Writer-Token`), auditor (`X-Auditor-Token`, one named token per auditor), admin
+(`X-Admin-Token`). `verify` is open because it returns only integrity status. The server refuses to
+start if two roles (or two auditors) share a token. Details and reasoning:
+`docs/04-scenario-c-design.md`.
+
+## Reserved event types
+The service itself writes three event types into the chain: `FIELD_REDACTED` (a redaction),
+`RETENTION_ARCHIVED` (an archive checkpoint) and `REPORT_GENERATED` (a report run). Clients cannot
+post them (422) and they cannot be redacted. Each exists so that an operation which changes or
+reads data is itself tamper-evident.
 
 ## Data model (`audit_events`)
 
@@ -92,18 +134,24 @@ time use `occurredAt` ("when did it happen").
 | `SEQUENCE_GAP` | sequence is not previous+1 | record deleted, inserted or renumbered |
 | `HASH_MISMATCH` | recomputed hash differs from stored hash | any hashed field edited |
 | `PREV_HASH_MISMATCH` | `prevHash` differs from previous record's hash | edited record *and* recomputed its hash (caught at the next record) |
+| `REDACTION_NOT_RECORDED` | a payload value is missing but no `FIELD_REDACTED` event authorizes it | evidence erased and passed off as a redaction (Scenario B) |
+| `CHECKPOINT_NOT_ANCHORED` | an archive checkpoint is not backed by a matching `RETENTION_ARCHIVED` event | forged checkpoint hiding deleted records (Scenario B) |
+
+Check order per record: sequence, then hash (including payload commitments), then link to the
+previous record. The redaction and checkpoint checks run after the walk. That is why renumbering a
+record shows up as `SEQUENCE_GAP` rather than `HASH_MISMATCH`.
 
 ## Concurrency
 `EventRepository.append` runs `BEGIN IMMEDIATE` -> read head -> build record (service callback) -> insert -> `COMMIT`. SQLite allows one writer at a
 time, so two writers cannot both extend the same head. `sequence` PRIMARY KEY is a second safety
-net. Tested with 8 threads x 60 appends (chain stays intact, sequences unique and gap-free).
+net. Tested with 60 appends from 8 threads (chain stays intact, sequences unique and gap-free).
 
 ## Pagination
 Cursor-based on `sequence` (`cursor` = last sequence seen). Stable under concurrent appends (no
 skipped/duplicated rows, unlike offset paging) and index-friendly. The server fetches `limit+1`
 rows to know if a next page exists.
 
-## Trade-offs and limitations (Scenario A)
+## Trade-offs and limitations (all scenarios; the full list is in `docs/05-testing-and-limitations.md`)
 
 | Limitation | Why / mitigation |
 |-----------|------------------|

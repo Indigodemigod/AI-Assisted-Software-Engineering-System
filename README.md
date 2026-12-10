@@ -189,6 +189,7 @@ pytest --cov=auditlog --cov-report=term-missing
 ruff check src tests scripts ; ruff format --check src tests scripts
 mypy
 bandit -q -r src
+python scripts/perf_check.py --count 2000   # rough performance numbers (about 45 s)
 ```
 
 ## Documentation
@@ -197,4 +198,7 @@ bandit -q -r src
 * `docs/02-architecture.md` - design, data model, hash/chain decisions, trade-offs
 * `docs/03-scenario-b-design.md` - redaction scheme, retention, export: options, decisions, limits
 * `docs/04-scenario-c-design.md` - auditing access to client account data: ambiguities, decisions, roles, report
+* `docs/05-testing-and-limitations.md` - testing approach, quality gates, measured performance, limitations, trade-offs
+* `docs/06-engineering-summary.md` - plan, artifacts, key decisions, risks, how AI was used
+* `docs/manual-testing-guide.md` - step-by-step manual test of every feature
 * `docs/ai-usage-log.md` - AI traceability (accepted / modified / rejected, with rationale)
