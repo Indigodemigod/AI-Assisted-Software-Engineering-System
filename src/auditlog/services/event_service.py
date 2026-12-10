@@ -2,19 +2,12 @@
 
 from __future__ import annotations
 
-import json
-import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from auditlog.core.hashing import (
-    GENESIS_HASH,
-    HASH_VERSION,
-    canonical_json,
-    compute_hash,
-    format_timestamp,
-)
-from auditlog.errors import InvalidQueryError
+from auditlog.core.hashing import format_timestamp
+from auditlog.core.records import RESERVED_EVENT_TYPES, build_record
+from auditlog.errors import InvalidQueryError, InvalidRequestError
 from auditlog.repositories.event_repository import ChainHead, EventRepository
 from auditlog.schemas.events import AuditEventIn, AuditEventOut, EventPage
 
@@ -30,30 +23,27 @@ class EventService:
     # ------------------------------------------------------------------- write
     def write_event(self, event: AuditEventIn, now: datetime | None = None) -> dict[str, Any]:
         """Append an event to the chain. ``recordedAt`` is always assigned by the server."""
+        if event.eventType in RESERVED_EVENT_TYPES:
+            raise InvalidRequestError(
+                f"event type '{event.eventType}' is reserved for the service itself"
+            )
         recorded = format_timestamp(now or datetime.now(UTC))
-        occurred = format_timestamp(event.occurredAt) if event.occurredAt else recorded
-        # Normalize the payload exactly as it will be re-read from storage, so the hash
-        # computed here always equals the hash recomputed during verification.
-        payload = json.loads(canonical_json(event.payload))
+        occurred = format_timestamp(event.occurredAt) if event.occurredAt else None
 
-        def build_record(head: ChainHead | None) -> dict[str, Any]:
-            record: dict[str, Any] = {
-                "hashVersion": HASH_VERSION,
-                "sequence": 1 if head is None else head.sequence + 1,
-                "eventId": str(uuid.uuid4()),
-                "eventType": event.eventType,
-                "actorId": event.actorId,
-                "resourceType": event.resourceType,
-                "resourceId": event.resourceId,
-                "payload": payload,
-                "occurredAt": occurred,
-                "recordedAt": recorded,
-                "prevHash": GENESIS_HASH if head is None else head.hash,
-            }
-            record["hash"] = compute_hash(record, self._hmac_key)
-            return record
+        def make(head: ChainHead | None) -> dict[str, Any]:
+            return build_record(
+                head=head,
+                event_type=event.eventType,
+                actor_id=event.actorId,
+                resource_type=event.resourceType,
+                resource_id=event.resourceId,
+                payload=event.payload,
+                occurred_at=occurred,
+                recorded_at=recorded,
+                hmac_key=self._hmac_key,
+            )
 
-        return self._repo.append(build_record)
+        return self._repo.append(make)
 
     # ------------------------------------------------------------------- query
     def query_events(
@@ -67,6 +57,7 @@ class EventService:
         time_to: datetime | None = None,
         limit: int = DEFAULT_PAGE_SIZE,
         cursor: str | None = None,
+        include_archived: bool = False,
     ) -> EventPage:
         """Filter by any combination of fields. ``time_from`` inclusive, ``time_to`` exclusive."""
         if not 1 <= limit <= MAX_PAGE_SIZE:
@@ -84,6 +75,7 @@ class EventService:
             time_to=time_to,
             after_sequence=_parse_cursor(cursor),
             limit=limit + 1,  # fetch one extra row to know whether another page exists
+            include_archived=include_archived,
         )
         has_more = len(rows) > limit
         items = rows[:limit]

@@ -15,14 +15,14 @@ from auditlog.core.hashing import (
 
 def _record(**overrides: Any) -> dict[str, Any]:
     rec: dict[str, Any] = {
-        "hashVersion": 1,
+        "hashVersion": 2,
         "sequence": 1,
         "eventId": "e1",
         "eventType": "USER_LOGIN",
         "actorId": "u1",
         "resourceType": "ACCOUNT",
         "resourceId": "a1",
-        "payload": {"b": 1, "a": 2},
+        "payloadCommitments": {"b": "c1", "a": "c2"},
         "occurredAt": "2026-01-01T00:00:00.000000Z",
         "recordedAt": "2026-01-01T00:00:01.000000Z",
         "prevHash": GENESIS_HASH,
@@ -43,7 +43,7 @@ def test_canonical_json_rejects_nan() -> None:
 
 def test_hash_is_deterministic_and_64_hex_chars() -> None:
     h1 = compute_hash(_record())
-    h2 = compute_hash(_record(payload={"a": 2, "b": 1}))  # same payload, different key order
+    h2 = compute_hash(_record(payloadCommitments={"a": "c2", "b": "c1"}))  # other key order
     assert h1 == h2
     assert len(h1) == 64
 
@@ -57,7 +57,7 @@ def test_hash_is_deterministic_and_64_hex_chars() -> None:
         ("actorId", "u2"),
         ("resourceType", "OTHER"),
         ("resourceId", "a2"),
-        ("payload", {"a": 3, "b": 1}),
+        ("payloadCommitments", {"a": "other", "b": "c1"}),
         ("occurredAt", "2026-01-02T00:00:00.000000Z"),
         ("recordedAt", "2026-01-02T00:00:01.000000Z"),
         ("prevHash", "1" * 64),

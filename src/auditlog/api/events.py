@@ -1,7 +1,7 @@
 """HTTP endpoints for writing and querying events.
 
 Handlers are thin: parse the request, call the service, translate errors. Only POST (append) and
-GET (read) exist - deliberately no update or delete.
+GET (read) exist for events - deliberately no update or delete.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from auditlog.api.dependencies import get_event_service
-from auditlog.errors import InvalidQueryError
+from auditlog.errors import InvalidQueryError, InvalidRequestError
 from auditlog.schemas.events import AuditEventIn, AuditEventOut, EventPage
 from auditlog.services.event_service import MAX_PAGE_SIZE, EventService
 
@@ -24,7 +24,10 @@ EventServiceDep = Annotated[EventService, Depends(get_event_service)]
 @router.post("/events", response_model=AuditEventOut, status_code=status.HTTP_201_CREATED)
 def write_event(event: AuditEventIn, service: EventServiceDep) -> dict[str, Any]:
     """Append an event. ``recordedAt`` is always assigned by the server."""
-    return service.write_event(event)
+    try:
+        return service.write_event(event)
+    except InvalidRequestError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @router.get("/events", response_model=EventPage)
@@ -38,8 +41,12 @@ def query_events(
     to: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = 50,
     cursor: str | None = None,
+    includeArchived: bool = False,  # noqa: N803
 ) -> EventPage:
-    """Filter by any combination of fields. ``from`` is inclusive, ``to`` exclusive."""
+    """Filter by any combination of fields. ``from`` is inclusive, ``to`` exclusive.
+
+    Archived records are excluded unless ``includeArchived=true``.
+    """
     try:
         return service.query_events(
             actor_id=actorId,
@@ -50,6 +57,7 @@ def query_events(
             time_to=to,
             limit=limit,
             cursor=cursor,
+            include_archived=includeArchived,
         )
     except InvalidQueryError as exc:
         raise HTTPException(422, str(exc)) from None

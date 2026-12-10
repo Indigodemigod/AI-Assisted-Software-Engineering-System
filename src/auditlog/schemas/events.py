@@ -65,6 +65,8 @@ class AuditEventOut(BaseModel):
     resourceType: str  # noqa: N815
     resourceId: str  # noqa: N815
     payload: dict[str, Any]
+    payloadCommitments: dict[str, str]  # noqa: N815 - what the record hash actually covers
+    redactedFields: list[str] = Field(default_factory=list)  # noqa: N815 - values erased
     occurredAt: str  # noqa: N815
     recordedAt: str  # noqa: N815
     prevHash: str  # noqa: N815

@@ -21,7 +21,10 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-HASH_VERSION = 1
+# Version 2: the payload is hashed through per-field salted commitments (``payloadCommitments``)
+# instead of the raw payload, so individual values can be redacted without breaking the chain.
+# (Version 1 hashed the raw payload; this prototype has no v1 data to migrate.)
+HASH_VERSION = 2
 GENESIS_HASH = "0" * 64
 TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 
@@ -34,7 +37,7 @@ HASHED_FIELDS = (
     "actorId",
     "resourceType",
     "resourceId",
-    "payload",
+    "payloadCommitments",
     "occurredAt",
     "recordedAt",
     "prevHash",

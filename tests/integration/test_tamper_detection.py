@@ -131,8 +131,9 @@ def test_renumbered_record_is_detected(populated: TestClient, raw_db: RawDb) -> 
 def test_inserted_forged_record_is_detected(populated: TestClient, raw_db: RawDb) -> None:
     raw_db(
         "INSERT INTO audit_events (sequence, event_id, hash_version, event_type, actor_id, "
-        "resource_type, resource_id, payload, occurred_at, recorded_at, prev_hash, hash) "
-        "VALUES (6, 'x', 1, 'FORGED', 'mallory', 'ACCOUNT', 'a', '{}', "
+        "resource_type, resource_id, payload, payload_salts, payload_commitments, "
+        "occurred_at, recorded_at, prev_hash, hash) "
+        "VALUES (6, 'x', 2, 'FORGED', 'mallory', 'ACCOUNT', 'a', '{}', '{}', '{}', "
         "'2026-01-01T00:00:00.000000Z', '2026-01-01T00:00:00.000000Z', ?, ?)",
         ("0" * 64, "1" * 64),
     )

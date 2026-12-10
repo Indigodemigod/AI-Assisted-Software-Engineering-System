@@ -16,6 +16,11 @@ router = APIRouter(prefix="/audit", tags=["verification"])
 @router.get("/verify", response_model=VerifyResult)
 def verify_chain(
     service: Annotated[VerificationService, Depends(get_verification_service)],
+    includeArchived: bool = False,  # noqa: N803
 ) -> VerifyResult:
-    """Walk the entire chain and report whether it is intact."""
-    return service.verify_chain()
+    """Walk the chain and report whether it is intact.
+
+    By default verification starts at the latest archive checkpoint (archived records are not
+    reported as missing). ``includeArchived=true`` re-verifies from the very first record.
+    """
+    return service.verify_chain(include_archived=includeArchived)

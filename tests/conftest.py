@@ -11,6 +11,9 @@ from fastapi.testclient import TestClient
 from auditlog.config.settings import Settings
 from auditlog.main import create_app
 
+ADMIN_TOKEN = "test-admin-token"
+ADMIN_HEADERS = {"X-Admin-Token": ADMIN_TOKEN}
+
 
 @pytest.fixture
 def db_path(tmp_path: Path) -> str:
@@ -19,7 +22,7 @@ def db_path(tmp_path: Path) -> str:
 
 @pytest.fixture
 def client(db_path: str) -> TestClient:
-    return TestClient(create_app(Settings(db_path=db_path)))
+    return TestClient(create_app(Settings(db_path=db_path, admin_token=ADMIN_TOKEN)))
 
 
 @pytest.fixture
