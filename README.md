@@ -1,204 +1,222 @@
-# Audit Log Service (tamper-evident, append-only)
+# Audit Log Service: tamper-evident, append-only
 
-A small HTTP service that stores events in an append-only log and lets you **detect** any later
-modification or deletion using a **hash chain**. Built for the "AI-Assisted Software Engineering
-System" assignment (see `ATTESTATION.md`).
+**Assignment:** Charles Schwab, AI-Assisted Software Engineering System (Audit Log Service).
+**Author:** Sarthak Shandilya. **Stack:** Python 3.11, FastAPI, SQLite. 265 automated tests, 98% coverage.
 
-## How it works in one minute
+A small HTTP service that stores audit events in an append-only log and lets anyone **detect** later
+modification or deletion using a hash chain. It also supports redacting personal data without breaking
+the chain, retention/archival, verifiable exports, and an access report for regulators.
 
-Every record stores `hash = H(its own content + the previous record's hash)`. Change any past
-record and its hash no longer matches; fix that hash and the *next* record's `prevHash` no longer
-matches, and so on. `GET /audit/verify` walks the chain and reports the first inconsistency.
+---
 
-## Prerequisites
+## Start here (reading order for reviewers)
 
-* Python 3.11+
+| If you want to... | Open |
+|---|---|
+| Understand what I built and why, in plain words | the section "My understanding of the project" below |
+| Run it in 5 minutes | "Setup and run" below |
+| Test every feature yourself, end to end | `docs/manual-testing-guide.md` |
+| See the engineering story (plan, decisions, risks) | `docs/06-engineering-summary.md` |
+| See exactly what the AI did and what I accepted, changed or rejected | `docs/ai-usage-log.md` |
+| See honest limits and test results | `docs/05-testing-and-limitations.md` |
+| Check the attestation | `ATTESTATION.md` |
 
-## Setup
+---
 
-```powershell
+## My understanding of the project
+
+### The core idea (Scenario A: tamper-evident log)
+Every record stores `hash = SHA-256(its own content + the previous record's hash)`. The first record
+points to 64 zeros. If someone edits an old record, its hash no longer matches. If they fix that hash,
+the *next* record's `prevHash` no longer matches, and so on. `GET /audit/verify` walks the chain and
+reports the first problem: `HASH_MISMATCH`, `PREV_HASH_MISMATCH` or `SEQUENCE_GAP` (a deleted record).
+Optionally, an HMAC key (`AUDIT_HMAC_KEY`) stops someone with database access from recomputing a valid chain.
+The service has no update or delete endpoint for events.
+
+### Removing personal data without breaking the chain (Scenario B)
+- **Redaction:** each payload field is stored as a salted commitment (a hash) next to its value. The
+  value can be erased and the commitment stays, so the chain still verifies. Every redaction is itself
+  logged as a `FIELD_REDACTED` event. If someone erases a value directly in the database without that
+  event, verification reports `REDACTION_NOT_RECORDED`.
+- **Retention:** old records move to an archive. A checkpoint plus a `RETENTION_ARCHIVED` event anchors
+  the chain, so verification still passes from the checkpoint (`live`) and in full (`includeArchived=true`).
+- **Export:** a regulator can download a bundle for an actor or resource and verify it **offline**
+  with `scripts/verify_bundle.py`, with no access to the server.
+
+### "Regulators must be able to audit access to client account data" (Scenario C)
+The requirement is ambiguous, so I wrote down a clarified version first (`docs/04-scenario-c-design.md`:
+ambiguities, assumptions, what is in and out of scope). What is implemented:
+- an `ACCOUNT_DATA_ACCESSED` event (who viewed, searched or exported an account, which fields by name only,
+  an optional purpose and channel)
+- three roles with separate tokens: writer, auditor (one named token per regulator) and admin. A role
+  with no configured token is refused with 403 (fails closed)
+- `GET /audit/reports/account-access`: counts per actor and type, accesses without a stated purpose, and a
+  full integrity check of the chain
+- audit of the auditors: each report run is recorded in the chain as a `REPORT_GENERATED` event, naming the auditor
+
+What is deliberately not solved (for example, accesses that were never reported to this service are
+invisible) is documented as a scope boundary in `docs/04-scenario-c-design.md` and `docs/05-testing-and-limitations.md`.
+
+---
+
+## Setup and run
+
+Requires Python 3.11+. Commands below are for cmd.exe, run from the repository root
+(PowerShell: activate with `.\venv\Scripts\Activate.ps1` and set variables with `$env:NAME = "value"`).
+
+```bat
 python -m venv venv
-.\venv\Scripts\Activate.ps1          # cmd.exe: venv\Scripts\activate.bat
-pip install -r requirements-dev.txt  # runtime + dev tools (requirements.txt = runtime only)
-pip install -e .                     # makes the `auditlog` package importable
+venv\Scripts\activate.bat
+pip install -r requirements-dev.txt
+pip install -e .
 ```
 
-## Run
+Start the server:
 
-```powershell
-# optional: HMAC key so someone with DB write access cannot recompute the chain
-$env:AUDIT_HMAC_KEY = "change-me"
-$env:AUDIT_DB_PATH  = "auditlog.db"        # default: auditlog.db
-# access control (each role is refused until its variable is set - see "Who can call what")
-$env:AUDIT_WRITER_TOKEN   = "change-me-writer"                 # systems that report events
-$env:AUDIT_AUDITOR_TOKENS = "regulator-1:change-me-auditor"    # name:token[,name:token]
-$env:AUDIT_ADMIN_TOKEN    = "change-me-admin"                  # redaction + retention
+```bat
+set AUDIT_DB_PATH=demo.db
+set AUDIT_ADMIN_TOKEN=demo-token
+set AUDIT_WRITER_TOKEN=demo-writer
+set AUDIT_AUDITOR_TOKENS=regulator-1:demo-auditor
 uvicorn auditlog.main:app_factory --factory --port 8000
 ```
 
-(cmd.exe: use `set AUDIT_DB_PATH=demo.db` instead of `$env:...`.) The three tokens must all differ.
+The three role tokens must all differ, or the server refuses to start.
+Interactive API docs: <http://127.0.0.1:8000/docs>. Paste the token into the `x-writer-token`,
+`x-auditor-token` or `x-admin-token` field of the endpoint you call. A browser address bar cannot send
+headers, so use Swagger or the helper script `scripts\api_get.py`.
+
+### 2-minute smoke test (second terminal, venv activated)
+
+```bat
+python scripts\seed_demo.py
+python scripts\api_get.py "/audit/events"
+```
+
+The first command writes 5 events, the second reads them back. Then open
+<http://127.0.0.1:8000/audit/verify>. It should show `"intact": true`.
+To watch tampering get caught: `python scripts\tamper_demo.py --db demo.db`.
+For redaction, export and retention: `python scripts\scenario_b_demo.py --token demo-token`.
+
+### Test everything end to end
+
+Follow **`docs/manual-testing-guide.md`**. It covers every feature and failure case with the expected
+result for each step, including simulated attacks on the database (`scripts\db_tool.py`).
+
+---
+
+## Who can call what
+
+| Role | Header | Endpoints |
+|---|---|---|
+| writer (systems that report events) | `X-Writer-Token` | `POST /audit/events` |
+| auditor / regulator | `X-Auditor-Token` | `GET /audit/events`, `GET /audit/export`, `GET /audit/reports/account-access` |
+| admin | `X-Admin-Token` | `POST /audit/redactions`, `POST /audit/retention/archive` |
+| nobody (open) | none | `GET /audit/verify` (integrity status only, no event contents) |
+
+Missing or wrong token gives 401. Role not configured on the server gives 403.
+
+## API summary
+
+| Scenario | Method and path | Purpose |
+|---|---|---|
+| A | `POST /audit/events` | Append an event (201). |
+| A | `GET /audit/events` | Query by `actorId`, `resourceType`, `resourceId`, `eventType`, `from` (inclusive), `to` (exclusive), `limit` (1-200), `cursor`, `includeArchived`. |
+| A | `GET /audit/verify` | Check the chain. `includeArchived=true` verifies from the first record. |
+| B | `POST /audit/redactions` | Body: `sequence`, `fields`, `reason`, `actorId` (who asks for it). |
+| B | `POST /audit/retention/archive` | Body: `{"retentionDays": N}`. |
+| B | `GET /audit/export` | Verifiable bundle for `actorId` and/or `resourceId`. |
+| C | `POST /audit/events` | With `eventType: "ACCOUNT_DATA_ACCESSED"`, `resourceType: "ACCOUNT"` and `payload.accessType` of `VIEW`, `SEARCH` or `EXPORT`. |
+| C | `GET /audit/reports/account-access` | `accountId` (required), `from`, `to`. |
+
+Example write:
+
+```bat
+curl -X POST http://127.0.0.1:8000/audit/events -H "Content-Type: application/json" -H "X-Writer-Token: demo-writer" -d "{\"eventType\":\"USER_LOGIN\",\"actorId\":\"user-42\",\"resourceType\":\"SESSION\",\"resourceId\":\"s-1\",\"payload\":{\"ip\":\"10.0.0.1\"}}"
+```
+
+Times: the caller may send `occurredAt` (a timezone is required, stored as UTC). The server always sets
+`recordedAt`. Both are part of the hash.
+
+## Configuration
+
+| Variable | Purpose |
+|---|---|
+| `AUDIT_DB_PATH` | SQLite file (default `auditlog.db`) |
+| `AUDIT_HMAC_KEY` | optional: keyed hashes |
+| `AUDIT_RETENTION_DAYS` | optional default window for archiving |
+| `AUDIT_WRITER_TOKEN` | needed to write events |
+| `AUDIT_AUDITOR_TOKENS` | `name:token,name:token`, one per regulator; a malformed value stops the server at start-up |
+| `AUDIT_ADMIN_TOKEN` | needed for redaction and retention |
+
+---
 
 ## Project structure
 
 ```
-requirements.txt            runtime dependencies
-requirements-dev.txt        dev / quality-gate tools
+README.md                    this file
+ATTESTATION.md               attestation
+requirements.txt             runtime dependencies
+requirements-dev.txt         test and quality tools
 src/auditlog/
-  main.py                   app factory: wires config -> repository -> services -> routers
-  config/settings.py        configuration (environment variables)
-  api/                      HTTP layer only: one router module per resource
-    events.py                 POST/GET /audit/events
-    verify.py                 GET /audit/verify
-    dependencies.py           hands services to the handlers; writer/auditor/admin token guards
-  schemas/                  request/response models (the API contract)
-  services/                 business logic (no FastAPI imports)
-    event_service.py          write + query (cursor pagination, validation)
-    verification_service.py   chain verification
-  repositories/             persistence (SQLite), no hashing or HTTP knowledge
-    database.py               connection + schema
-    event_repository.py       append / query / stream records
-  core/                     pure logic, no I/O
-    hashing.py                canonical JSON + SHA-256 / HMAC
-    verification.py           chain-walking algorithm
-    access.py                 shape rules for ACCOUNT_DATA_ACCESSED events (Scenario C)
-    access_report.py          counts per actor/type, accesses without purpose (Scenario C)
-    auth.py                   constant-time token matching, auditor-token parsing
-  errors.py                 domain errors (translated to HTTP in the api layer)
-scripts/                    tamper_demo.py
-tests/
-  unit/                     hashing, verification logic, settings
-  api/                      endpoint behaviour (write, query, pagination)
-  integration/              tamper detection against a real SQLite file, HMAC, concurrency
-docs/                       requirements, architecture, AI usage log
+  main.py                    wires config -> repository -> services -> routers
+  config/settings.py         environment-variable configuration
+  api/                       HTTP layer: events, verify, redactions, retention, export, reports,
+                             dependencies (token checks)
+  schemas/                   request and response models
+  services/                  business logic: event, verification, redaction, retention, export, report
+  repositories/              SQLite persistence: database.py, event_repository.py
+  core/                      pure logic: hashing, commitments, records, verification, access,
+                             access_report, auth
+  errors.py                  domain errors, translated to HTTP in the api layer
+scripts/                     seed_demo, api_get, tamper_demo, scenario_b_demo, db_tool (simulates
+                             an attacker), verify_bundle (offline check), perf_check
+tests/                       unit/, api/, integration/
+docs/                        design docs, testing guide, AI usage log
 ```
 
 Dependency direction: `api -> services -> repositories -> core` (schemas and config are shared).
 
-Interactive API docs: <http://127.0.0.1:8000/docs>
+---
 
-## Configuration (environment variables)
+## Documentation map
 
-| Variable | Purpose |
-|----------|---------|
-| `AUDIT_DB_PATH` | SQLite file (default `auditlog.db`) |
-| `AUDIT_HMAC_KEY` | optional: keyed hashes, so a DB-write attacker cannot recompute the chain |
-| `AUDIT_RETENTION_DAYS` | optional default window for the archive endpoint |
-| `AUDIT_ADMIN_TOKEN` | required for redaction and retention (`X-Admin-Token` header); if unset those endpoints return 403 |
-| `AUDIT_WRITER_TOKEN` | required to write events (`X-Writer-Token` header); if unset writing returns 403 |
-| `AUDIT_AUDITOR_TOKENS` | `name:token,name:token` - one entry per regulator/auditor, each sends their own token in `X-Auditor-Token` to query and export; if unset reading returns 403. A malformed value stops the server at start-up. |
+| File | What it contains |
+|---|---|
+| `docs/01-requirements.md` | requirements, ambiguities, assumptions, plan |
+| `docs/02-architecture.md` | design, data model, hash decisions, API |
+| `docs/03-scenario-b-design.md` | redaction, retention, export: options and decisions |
+| `docs/04-scenario-c-design.md` | access auditing: clarified requirement, scope boundary |
+| `docs/05-testing-and-limitations.md` | tests, measured performance, known limitations |
+| `docs/06-engineering-summary.md` | the engineering summary |
+| `docs/manual-testing-guide.md` | step-by-step manual test of every feature |
+| `docs/ai-usage-log.md` | what the AI did at each step, and what I accepted, modified or rejected |
 
-### Who can call what
+Suggested reading order: this README, then `01` to `04` (what and why), `05` (evidence and limits),
+`06` (summary), and the AI usage log.
 
-| Role | Header | Endpoints |
-|------|--------|-----------|
-| writer (the systems that report events) | `X-Writer-Token` | `POST /audit/events` |
-| auditor / regulator | `X-Auditor-Token` | `GET /audit/events`, `GET /audit/export`, `GET /audit/reports/account-access` |
-| admin | `X-Admin-Token` | `POST /audit/redactions`, `POST /audit/retention/archive` |
-| nobody (open) | - | `GET /audit/verify` (returns only integrity status, no event contents) |
+## How AI was used
 
-Missing or wrong token -> **401**. Role not configured on the server -> **403** (fails closed).
-A browser address bar cannot send these headers: use Swagger (`/docs`), `curl -H`, or
-`python scripts/api_get.py "/audit/events"`.
+I used an AI assistant throughout the project. `docs/ai-usage-log.md` records, step by step, what the AI
+produced and what I accepted, changed or rejected, with the reason. `docs/06-engineering-summary.md` ties
+the decisions together.
 
-## API
+## Quality checks
 
-**Scenario A**
-
-| Method | Path | Purpose |
-|--------|------|---------|
-| `POST` | `/audit/events` | Append an event (201). |
-| `GET`  | `/audit/events` | Query: `actorId`, `resourceType`, `resourceId`, `eventType`, `from` (inclusive), `to` (exclusive), `limit` (1-200, default 50), `cursor`, `includeArchived`. |
-| `GET`  | `/audit/verify` | Walk the chain; report `intact` or the first violation. Default starts at the archive checkpoint; `includeArchived=true` verifies from the first record. |
-
-**Scenario B**
-
-| Method | Path | Purpose |
-|--------|------|---------|
-| `POST` | `/audit/redactions` | (admin) Erase chosen payload fields of one record; chain stays valid; recorded as a `FIELD_REDACTED` event. |
-| `POST` | `/audit/retention/archive` | (admin) Archive records older than `retentionDays`; writes a checkpoint + `RETENTION_ARCHIVED` event. |
-| `GET`  | `/audit/export` | Verifiable bundle of all records for `actorId` and/or `resourceId` (live + archived). |
-
-**Scenario C** (details: `docs/04-scenario-c-design.md`)
-
-| Method | Path | Purpose |
-|--------|------|---------|
-| `POST` | `/audit/events` | With `eventType: "ACCOUNT_DATA_ACCESSED"`: record that someone accessed an account. Needs `resourceType: "ACCOUNT"` and `payload.accessType` = `VIEW` / `SEARCH` / `EXPORT`; optional `fields` (names only), `purpose`, `channel`; any other payload key is rejected. |
-| `GET`  | `/audit/reports/account-access` | (auditor) `accountId` (required), `from` (inclusive), `to` (exclusive): who accessed the account, per actor and type, accesses with no purpose, plus a full integrity check of the chain. Each run is recorded in the chain as a `REPORT_GENERATED` event naming the auditor. |
-
-There is intentionally **no** update or delete endpoint for events. Redaction and archival are the
-only operations that touch stored rows, they are admin-only, and each leaves an event in the chain.
-Design and trade-offs: `docs/03-scenario-b-design.md`.
-
-```powershell
-curl -X POST http://127.0.0.1:8000/audit/events -H "Content-Type: application/json" -H "X-Writer-Token: change-me-writer" -d '{
-  "eventType": "USER_LOGIN", "actorId": "user-42", "resourceType": "ACCOUNT",
-  "resourceId": "acct-1001", "payload": {"ip": "10.0.0.1"}}'
-```
-
-`timestamp` handling: the caller may send `occurredAt` (timezone required); the server always
-assigns `recordedAt`. Both are hashed. Details in `docs/02-architecture.md`.
-
-## The tamper demo (what the reviewers will do)
-
-```powershell
-# terminal 1
-$env:AUDIT_DB_PATH = "demo.db"
-$env:AUDIT_WRITER_TOKEN = "demo-writer"
-$env:AUDIT_AUDITOR_TOKENS = "regulator-1:demo-auditor"
-uvicorn auditlog.main:app_factory --factory
-
-# terminal 2
-python scripts/tamper_demo.py --db demo.db
-```
-
-It writes events, queries, verifies (intact), edits a row **directly in SQLite**, and verifies again
-(reports `HASH_MISMATCH` at the tampered sequence).
-
-## The Scenario B demo (redaction, retention, export)
-
-```powershell
-# terminal 1 (fresh database + admin token)
-$env:AUDIT_DB_PATH = "demo_b.db"
-$env:AUDIT_ADMIN_TOKEN = "demo-token"
-$env:AUDIT_WRITER_TOKEN = "demo-writer"
-$env:AUDIT_AUDITOR_TOKENS = "regulator-1:demo-auditor"
-uvicorn auditlog.main:app_factory --factory
-
-# terminal 2
-python scripts/scenario_b_demo.py --token demo-token
-```
-
-(cmd.exe: `set AUDIT_ADMIN_TOKEN=demo-token`.) It redacts an account number and shows `verify` still
-passes, exports a bundle and verifies it offline, then archives everything and shows `verify` passes
-both from the checkpoint and in full.
-
-Verify a bundle yourself (no service needed):
-
-```powershell
-curl -H "X-Auditor-Token: demo-auditor" "http://127.0.0.1:8000/audit/export?resourceId=acct-42" -o bundle.json
-python scripts/verify_bundle.py bundle.json        # add --hmac-key SECRET for HMAC deployments
-```
-
-In the Swagger UI (`/docs`) each protected endpoint shows an `x-writer-token`, `x-auditor-token` or
-`x-admin-token` field; paste the matching token there.
-
-## Quality gates
-
-```powershell
+```bat
 pytest --cov=auditlog --cov-report=term-missing
-ruff check src tests scripts ; ruff format --check src tests scripts
+ruff check src tests scripts
 mypy
 bandit -q -r src
-python scripts/perf_check.py --count 2000   # rough performance numbers (about 45 s)
+python scripts\perf_check.py --count 2000
 ```
 
-## Documentation
+The last command prints rough timings and takes about 45 seconds. Use a throwaway database for it.
 
-* `docs/01-requirements.md` - normalized requirements, ambiguities, assumptions, task plan
-* `docs/02-architecture.md` - design, data model, hash/chain decisions, trade-offs
-* `docs/03-scenario-b-design.md` - redaction scheme, retention, export: options, decisions, limits
-* `docs/04-scenario-c-design.md` - auditing access to client account data: ambiguities, decisions, roles, report
-* `docs/05-testing-and-limitations.md` - testing approach, quality gates, measured performance, limitations, trade-offs
-* `docs/06-engineering-summary.md` - plan, artifacts, key decisions, risks, how AI was used
-* `docs/manual-testing-guide.md` - step-by-step manual test of every feature
-* `docs/ai-usage-log.md` - AI traceability (accepted / modified / rejected, with rationale)
+## Known limitations (short list; details in `docs/05-testing-and-limitations.md`)
+
+- Deleting the newest records (tail truncation) is not detectable without an external anchor.
+- Someone who can write to the database and has no HMAC key can rebuild the chain, so use `AUDIT_HMAC_KEY`.
+- Verification reads the whole chain (about 330 ms for 10,000 records), and writes run at about 50 per second.
+- The `actorId` on an event is asserted by the caller. Accesses that were never reported to this service are invisible.
+- Tokens come from environment variables, which is a simplification for this assignment.

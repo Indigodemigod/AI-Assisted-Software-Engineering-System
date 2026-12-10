@@ -148,7 +148,8 @@ Check:
 3. `/audit/events?eventType=FIELD_REDACTED` -> who/why, and the number itself is **not** there.
 4. `python scripts\db_tool.py --db manual.db show` -> the value is gone from the database too.
 
-Negative checks (Swagger):
+Negative checks (Swagger). Every body needs all four fields (`sequence`, `fields`, `reason`,
+`actorId`); only the part named below changes:
 * same request without the token -> **401**; with no `AUDIT_ADMIN_TOKEN` configured on the server -> **403**
 * redact `accountNumber` of #2 again -> **422** (already redacted)
 * `sequence: 99` -> **404**; `fields: ["nope"]` -> **422**
