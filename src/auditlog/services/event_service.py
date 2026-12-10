@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from auditlog.core.access import ACCOUNT_DATA_ACCESSED, validate_access_event
 from auditlog.core.hashing import format_timestamp
 from auditlog.core.records import RESERVED_EVENT_TYPES, build_record
 from auditlog.errors import InvalidQueryError, InvalidRequestError
@@ -27,6 +28,11 @@ class EventService:
             raise InvalidRequestError(
                 f"event type '{event.eventType}' is reserved for the service itself"
             )
+        if event.eventType == ACCOUNT_DATA_ACCESSED:
+            try:
+                validate_access_event(event.resourceType, event.payload)
+            except ValueError as exc:
+                raise InvalidRequestError(str(exc)) from None
         recorded = format_timestamp(now or datetime.now(UTC))
         occurred = format_timestamp(event.occurredAt) if event.occurredAt else None
 

@@ -97,7 +97,7 @@ Returns:
 * `byActor`: for each actor, the count, counts per access type, first and last access time
 * `accessesWithoutPurpose`: count and the sequence numbers, so the regulator can follow up
 * `accesses`: the list of access records (sequence, eventId, actor, type, fields, purpose, time)
-* `integrity`: result of chain verification (`valid`, first violation if any) and the `chainHead`
+* `integrity`: result of chain verification (`intact`, first violation if any - same fields as `/audit/verify`) and the `chainHead`
   (sequence + hash) at report time
 
 ### 4.4 Auditing the auditors
@@ -148,6 +148,6 @@ report endpoint, recording report runs, tests, a demo.
 | C4 | `GET /audit/verify` still works without any token. |
 | C5 | The report for an account returns only that account's accesses within the period, correctly counted per actor and type. |
 | C6 | Accesses without a purpose are counted and listed in the report. |
-| C7 | Tampering with an access record makes the report's `integrity.valid` false. |
+| C7 | Tampering with an access record makes the report's `integrity.intact` false. |
 | C8 | Each report run creates a `REPORT_GENERATED` event naming the auditor; clients cannot post that type themselves. |
 | C9 | All 138 existing tests still pass. |
