@@ -1,0 +1,8 @@
+# Development / quality-gate dependencies (includes the runtime ones)
+-r requirements.txt
+pytest
+pytest-cov
+httpx
+ruff
+mypy
+bandit

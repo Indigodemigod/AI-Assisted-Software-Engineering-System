@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from auditlog.config.settings import Settings
 from auditlog.main import create_app
 
 
@@ -18,7 +19,7 @@ def db_path(tmp_path: Path) -> str:
 
 @pytest.fixture
 def client(db_path: str) -> TestClient:
-    return TestClient(create_app(db_path=db_path))
+    return TestClient(create_app(Settings(db_path=db_path)))
 
 
 @pytest.fixture

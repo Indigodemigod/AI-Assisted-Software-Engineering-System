@@ -1,4 +1,4 @@
-"""Hash-chain verification.
+"""Hash-chain verification (pure logic, no I/O).
 
 Walk every record in sequence order and check three things per record, in this order:
 
@@ -22,8 +22,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from auditlog.hashing import GENESIS_HASH, compute_hash, hashes_equal
-from auditlog.schemas import VerifyResult, Violation
+from auditlog.core.hashing import GENESIS_HASH, compute_hash, hashes_equal
+from auditlog.schemas.verification import VerifyResult, Violation
 
 
 def verify_records(records: Iterable[dict[str, Any]], hmac_key: bytes | None) -> VerifyResult:

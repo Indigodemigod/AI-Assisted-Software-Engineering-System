@@ -11,9 +11,13 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from auditlog.hashing import compute_hash
+from auditlog.config.settings import Settings
+from auditlog.core.hashing import compute_hash
 from auditlog.main import create_app
-from auditlog.storage import AuditStore, row_to_record
+from auditlog.repositories.database import Database
+from auditlog.repositories.event_repository import EventRepository, row_to_record
+from auditlog.schemas.events import AuditEventIn
+from auditlog.services.event_service import EventService
 
 MakeEvent = Callable[..., dict[str, Any]]
 RawDb = Callable[[str, tuple[Any, ...]], None]
@@ -162,7 +166,7 @@ def test_known_limitation_tail_truncation_is_not_detected(
 def test_hmac_prevents_attacker_from_recomputing_a_consistent_chain(
     db_path: str, make_event: MakeEvent
 ) -> None:
-    client = TestClient(create_app(db_path=db_path, hmac_key=b"server-secret"))
+    client = TestClient(create_app(Settings(db_path=db_path, hmac_key=b"server-secret")))
     for _ in range(3):
         client.post("/audit/events", json=make_event())
     assert _verify(client)["intact"] is True
@@ -186,32 +190,27 @@ def test_hmac_prevents_attacker_from_recomputing_a_consistent_chain(
 
 
 def test_verifying_with_the_wrong_key_fails(db_path: str, make_event: MakeEvent) -> None:
-    writer = TestClient(create_app(db_path=db_path, hmac_key=b"right"))
+    writer = TestClient(create_app(Settings(db_path=db_path, hmac_key=b"right")))
     writer.post("/audit/events", json=make_event())
-    reader = TestClient(create_app(db_path=db_path, hmac_key=b"wrong"))
+    reader = TestClient(create_app(Settings(db_path=db_path, hmac_key=b"wrong")))
     assert _verify(reader)["intact"] is False
 
 
 # --------------------------------------------------------------------- concurrency
 def test_concurrent_appends_never_fork_the_chain(db_path: str) -> None:
-    store = AuditStore(db_path)
+    service = EventService(EventRepository(Database(db_path)))
 
     def write(i: int) -> int:
-        record = store.append(
-            event_type="E",
-            actor_id=f"a{i}",
-            resource_type="R",
-            resource_id="r",
-            payload={"i": i},
-            occurred_at=None,
+        event = AuditEventIn(
+            eventType="E", actorId=f"a{i}", resourceType="R", resourceId="r", payload={"i": i}
         )
-        return int(record["sequence"])
+        return int(service.write_event(event)["sequence"])
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         sequences = list(pool.map(write, range(60)))
 
     assert sorted(sequences) == list(range(1, 61))  # unique, gap-free
-    client = TestClient(create_app(db_path=db_path))
+    client = TestClient(create_app(Settings(db_path=db_path)))
     result = _verify(client)
     assert result["intact"] is True
     assert result["recordsChecked"] == 60

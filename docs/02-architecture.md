@@ -5,18 +5,27 @@
 ```
 HTTP client
    |
-FastAPI app (main.py)  -- validation via Pydantic models (schemas.py)
-   |            \
-AuditStore       verify_records (verification.py)   <- pure logic, no I/O
-(storage.py)               |
-   |                       v
-SQLite file  ----->  hashing.py (canonical JSON, SHA-256 / HMAC-SHA-256)  <- pure functions
+api/            routers (events.py, verify.py) - parse request, call a service, map errors to HTTP
+   |            schemas/ = request/response models
+services/       EventService, VerificationService - business logic, no FastAPI imports
+   |
+repositories/   EventRepository + Database - SQLite only, no hashing knowledge
+   |
+core/           hashing.py, verification.py - pure functions, no I/O
+config/         Settings (environment variables)
+main.py         wires everything together (create_app)
 ```
 
-* `hashing.py` - pure functions. Easy to unit test, the only place the hash format is defined.
-* `storage.py` - SQLite repository. The only code that writes; it exposes `append` but no update/delete.
-* `verification.py` - consumes any iterable of records, so it is testable without a database.
-* `main.py` - thin HTTP layer / application factory.
+Dependency direction: `api -> services -> repositories -> core`.
+
+* `core/hashing.py` - pure functions. Easy to unit test, the only place the hash format is defined.
+* `core/verification.py` - consumes any iterable of records, so it is testable without a database.
+* `repositories/event_repository.py` - the only code that writes; it exposes `append` but no
+  update/delete. `append` takes a callback that builds the next record from the current chain head
+  inside the transaction, so the repository stays unaware of hashing while appends stay atomic.
+* `services/` - orchestrate: build the record and hash it, paginate, validate cursors and filters.
+* `api/` - thin handlers only; every endpoint is a few lines that delegate to a service.
+* `config/settings.py` - `AUDIT_DB_PATH`, `AUDIT_HMAC_KEY`.
 
 ## Data model (`audit_events`)
 
@@ -72,7 +81,7 @@ time use `occurredAt` ("when did it happen").
 | `PREV_HASH_MISMATCH` | `prevHash` differs from previous record's hash | edited record *and* recomputed its hash (caught at the next record) |
 
 ## Concurrency
-`append` runs `BEGIN IMMEDIATE` -> read head -> insert -> `COMMIT`. SQLite allows one writer at a
+`EventRepository.append` runs `BEGIN IMMEDIATE` -> read head -> build record (service callback) -> insert -> `COMMIT`. SQLite allows one writer at a
 time, so two writers cannot both extend the same head. `sequence` PRIMARY KEY is a second safety
 net. Tested with 8 threads x 60 appends (chain stays intact, sequences unique and gap-free).
 

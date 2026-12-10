@@ -18,8 +18,9 @@ matches, and so on. `GET /audit/verify` walks the chain and reports the first in
 
 ```powershell
 python -m venv venv
-.\venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
+.\venv\Scripts\Activate.ps1          # cmd.exe: venv\Scripts\activate.bat
+pip install -r requirements-dev.txt  # runtime + dev tools (requirements.txt = runtime only)
+pip install -e .                     # makes the `auditlog` package importable
 ```
 
 ## Run
@@ -30,6 +31,41 @@ $env:AUDIT_HMAC_KEY = "change-me"
 $env:AUDIT_DB_PATH  = "auditlog.db"        # default: auditlog.db
 uvicorn auditlog.main:app_factory --factory --port 8000
 ```
+
+(cmd.exe: use `set AUDIT_DB_PATH=demo.db` instead of `$env:...`.)
+
+## Project structure
+
+```
+requirements.txt            runtime dependencies
+requirements-dev.txt        dev / quality-gate tools
+src/auditlog/
+  main.py                   app factory: wires config -> repository -> services -> routers
+  config/settings.py        configuration (environment variables)
+  api/                      HTTP layer only: one router module per resource
+    events.py                 POST/GET /audit/events
+    verify.py                 GET /audit/verify
+    dependencies.py           hands services to the handlers
+  schemas/                  request/response models (the API contract)
+  services/                 business logic (no FastAPI imports)
+    event_service.py          write + query (cursor pagination, validation)
+    verification_service.py   chain verification
+  repositories/             persistence (SQLite), no hashing or HTTP knowledge
+    database.py               connection + schema
+    event_repository.py       append / query / stream records
+  core/                     pure logic, no I/O
+    hashing.py                canonical JSON + SHA-256 / HMAC
+    verification.py           chain-walking algorithm
+  errors.py                 domain errors (translated to HTTP in the api layer)
+scripts/                    tamper_demo.py
+tests/
+  unit/                     hashing, verification logic, settings
+  api/                      endpoint behaviour (write, query, pagination)
+  integration/              tamper detection against a real SQLite file, HMAC, concurrency
+docs/                       requirements, architecture, AI usage log
+```
+
+Dependency direction: `api -> services -> repositories -> core` (schemas and config are shared).
 
 Interactive API docs: <http://127.0.0.1:8000/docs>
 

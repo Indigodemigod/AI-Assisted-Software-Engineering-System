@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from auditlog.hashing import (
+from auditlog.core.hashing import (
     GENESIS_HASH,
     canonical_json,
     compute_hash,

@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from auditlog.hashing import GENESIS_HASH
+from auditlog.core.hashing import GENESIS_HASH
 
 MakeEvent = Callable[..., dict[str, Any]]
 

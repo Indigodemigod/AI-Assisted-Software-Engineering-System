@@ -1,10 +1,9 @@
-"""Pydantic request/response models (the public API contract)."""
+"""Request/response models for the event endpoints."""
 
 from __future__ import annotations
 
 import math
 from datetime import datetime
-from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -75,18 +74,3 @@ class AuditEventOut(BaseModel):
 class EventPage(BaseModel):
     items: list[AuditEventOut]
     nextCursor: str | None = None  # noqa: N815
-
-
-class Violation(StrEnum):
-    HASH_MISMATCH = "HASH_MISMATCH"  # record content no longer matches its stored hash
-    PREV_HASH_MISMATCH = "PREV_HASH_MISMATCH"  # link to the previous record is broken
-    SEQUENCE_GAP = "SEQUENCE_GAP"  # a record is missing (deleted) or out of order
-
-
-class VerifyResult(BaseModel):
-    intact: bool
-    recordsChecked: int  # noqa: N815
-    headHash: str | None = None  # noqa: N815
-    firstInvalidSequence: int | None = None  # noqa: N815
-    violation: Violation | None = None
-    detail: str | None = None
