@@ -1,0 +1,168 @@
+# Manual testing guide (Scenario A and B)
+
+Commands are for **Command Prompt (cmd)**. In PowerShell replace `set X=Y` with `$env:X="Y"` and
+`del` with `Remove-Item`.
+
+You need **two terminals**, both in the project folder with the venv active
+(`venv\Scripts\activate.bat`).
+
+| Terminal | Purpose |
+|----------|---------|
+| **T1** | runs the server |
+| **T2** | seeding, attacks, scripts |
+| Browser | `http://127.0.0.1:8000/docs` (Swagger) to call the API by clicking |
+
+## 0. Start (and how to reset)
+
+**T1**
+```bat
+set AUDIT_DB_PATH=manual.db
+set AUDIT_ADMIN_TOKEN=demo-token
+uvicorn auditlog.main:app_factory --factory --port 8000
+```
+
+**Reset between experiments** (needed after every attack, because a broken chain stays broken):
+`Ctrl+C` in T1, then `del manual.db*`, then start the server again (the env vars stay set in T1).
+
+**T2: load sample data**
+```bat
+python scripts\seed_demo.py
+python scripts\db_tool.py --db manual.db show
+```
+You should see 5 records: #1 alice USER_LOGIN, #2 alice RECORD_UPDATED (has `accountNumber`),
+#3 bob USER_LOGIN, #4 bob PERMISSION_GRANTED, #5 carol RECORD_UPDATED (has `accountNumber`).
+`db_tool show` reads the database directly - this is "what is really stored".
+
+---
+
+# PART A - core audit log
+
+## A1. Write (Swagger)
+`/docs` -> `POST /audit/events` -> Try it out -> Execute. Check the response:
+* `sequence` increments; the first record's `prevHash` is 64 zeros; each `prevHash` = previous `hash`;
+* `recordedAt` was set by the server; `occurredAt` defaults to it;
+* `payloadCommitments` has one hash per payload field (this is what the record hash covers).
+
+Rejected input (expect **422**): empty `eventType`, `occurredAt` without a timezone
+(`2026-01-01T10:00:00`), unknown extra field, payload that is not an object.
+Reserved types `FIELD_REDACTED` / `RETENTION_ARCHIVED` are also rejected (422).
+
+Append-only: Swagger lists **no** PUT/PATCH/DELETE routes for events.
+
+## A2. Query (browser address bar)
+
+| URL | Expect |
+|-----|--------|
+| `http://127.0.0.1:8000/audit/events` | all 5 |
+| `...?actorId=alice` | #1, #2 |
+| `...?eventType=USER_LOGIN` | #1, #3 |
+| `...?resourceId=acct-1001` | #1, #2, #4 |
+| `...?actorId=bob&resourceId=acct-1001` | #4 |
+| `...?from=2020-01-01T00:00:00Z&to=2030-01-01T00:00:00Z` | all 5 |
+| `...?limit=2` | #1, #2 and `"nextCursor":"2"` |
+| `...?limit=2&cursor=2` | #3, #4, `"nextCursor":"4"` |
+| `...?limit=2&cursor=4` | #5, `"nextCursor":null` |
+| `...?limit=0` or `...?cursor=abc` | 422 |
+
+## A3. Verify the clean chain
+`http://127.0.0.1:8000/audit/verify` ->
+`{"intact":true,"recordsChecked":5,"scope":"live",...,"headHash":"..."}`
+
+## A4. Attacks directly on the database
+For each attack: **reset (section 0) -> seed -> attack -> open `/audit/verify`**.
+
+| Attack (T2) | What it simulates | Expected `/audit/verify` |
+|-------------|-------------------|--------------------------|
+| `python scripts\db_tool.py --db manual.db edit-actor 2` | someone edits a record | `intact:false`, `firstInvalidSequence:2`, `HASH_MISMATCH` ("record content does not match its stored hash") |
+| `python scripts\db_tool.py --db manual.db edit-payload 3 ip` | someone changes a payload value | `firstInvalidSequence:3`, `HASH_MISMATCH` ("payload field 'ip' does not match its commitment") |
+| `python scripts\db_tool.py --db manual.db delete 3` | a record is deleted | `firstInvalidSequence:4`, `SEQUENCE_GAP` ("expected sequence 3 but found 4") |
+| `python scripts\db_tool.py --db manual.db delete-after 3` | the **newest** records are deleted | still `intact:true` with 3 records - the **documented limitation** (tail truncation needs an external head hash) |
+
+Why the first one is caught: the stored hash no longer equals the hash recomputed from the edited
+content. Try `show` after the attack to see the row that changed.
+
+*Optional:* `/audit/verify` with `AUDIT_HMAC_KEY` set in T1 (`set AUDIT_HMAC_KEY=secret`, fresh db)
+means that even someone who recomputes the hashes cannot produce a chain that verifies.
+
+---
+
+# PART B - redaction, retention, export
+
+Reset and seed first. The admin endpoints need the header `X-Admin-Token: demo-token`
+(in Swagger: the `x-admin-token` field of each admin endpoint).
+
+## B1. Redaction
+`POST /audit/redactions` with
+```json
+{"sequence": 2, "fields": ["accountNumber"], "reason": "GDPR request 1234", "actorId": "dpo-1"}
+```
+Expect 200 with `auditEventSequence: 6` (the redaction is itself recorded in the chain).
+
+Check:
+1. `/audit/events?actorId=alice` -> record #2 payload is now `{"note":"address changed"}`, with
+   `"redactedFields":["accountNumber"]`, and its `hash` is **unchanged** (compare with before).
+2. `/audit/verify` -> `intact:true`, `redactedFieldCount:1` (the key point: privacy + tamper-evidence).
+3. `/audit/events?eventType=FIELD_REDACTED` -> who/why, and the number itself is **not** there.
+4. `python scripts\db_tool.py --db manual.db show` -> the value is gone from the database too.
+
+Negative checks (Swagger):
+* same request without the token -> **401**; with no `AUDIT_ADMIN_TOKEN` configured on the server -> **403**
+* redact `accountNumber` of #2 again -> **422** (already redacted)
+* `sequence: 99` -> **404**; `fields: ["nope"]` -> **422**
+
+**Attack: pretend an erasure was a redaction.** (reset, seed, no redaction)
+```bat
+python scripts\db_tool.py --db manual.db erase-field 5 accountNumber
+```
+`/audit/verify` -> `firstInvalidSequence:5`, `REDACTION_NOT_RECORDED`
+("payload field 'accountNumber' is missing and no FIELD_REDACTED event authorizes it").
+That is the difference between a legitimate redaction and evidence tampering.
+
+## B2. Export and offline verification
+(After B1, or fresh seed.)
+```bat
+curl.exe -s "http://127.0.0.1:8000/audit/export?resourceId=acct-1001" -o bundle.json
+python scripts\verify_bundle.py bundle.json
+```
+Expect `OK: 3 record(s) verified`. Open `bundle.json`: `records` (hash, prevHash, commitments),
+`links` (content-free stubs for #3, which is not part of the export), `spec`, `chainHead`, `bundleDigest`.
+Records 1, 2 and 4 are exported; redacted values are not in the bundle.
+
+Tamper with the **file** (PowerShell):
+```powershell
+(Get-Content bundle.json -Raw) -replace '"alice"','"mallory"' | Set-Content bundle_bad.json
+python scripts\verify_bundle.py bundle_bad.json
+```
+Expect `FAIL: bundleDigest does not match ...` and `FAIL: record N: hash does not match its content`.
+Also try `/audit/export?actorId=bob` and `/audit/export` (no filter -> 422).
+
+## B3. Retention
+`POST /audit/retention/archive` with `{"retentionDays": 0}` ("everything older than now") ->
+`archivedCount` = every record so far, plus `checkpointEventSequence`.
+
+Check:
+1. `/audit/verify` -> `intact:true`, `scope:"live"`, `archivedThroughSequence` set - **no false alarm**
+   although records 1..N are no longer in the live table.
+2. `/audit/verify?includeArchived=true` -> `intact:true`, `scope:"full"` - re-checks from the first record.
+3. `/audit/events` -> only the `RETENTION_ARCHIVED` event; `/audit/events?includeArchived=true` -> everything.
+4. `python scripts\db_tool.py --db manual.db show --archive` -> archived rows and the checkpoint.
+5. Write a new event, verify again -> still intact; the chain keeps growing.
+
+**Attacks on the archive** (after archiving):
+
+| Attack | Expected |
+|--------|----------|
+| `python scripts\db_tool.py --db manual.db edit-archived 3` | `/audit/verify` still `intact:true` (live scope does not re-read the archive) but `/audit/verify?includeArchived=true` -> `HASH_MISMATCH` at #3 |
+| `python scripts\db_tool.py --db manual.db drop-checkpoints` | `/audit/verify` -> `SEQUENCE_GAP` (live chain no longer starts at 1) |
+
+---
+
+## What to look for (how it works)
+* Every record's hash covers its fields **and** the previous record's hash, so any edit breaks that
+  record, and an edit that recomputes the hash breaks the next link.
+* The hash covers **commitments** to the payload values, not the values. Erasing a value leaves the
+  commitment, so the hash still matches; but the erasure must be recorded in the chain, otherwise
+  verification reports it.
+* Archiving moves records but anchors the move in the chain, so honest archiving verifies and a
+  forged archive does not.
+* Export gives someone else enough to check the records without your database.

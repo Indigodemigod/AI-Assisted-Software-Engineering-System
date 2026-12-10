@@ -115,7 +115,8 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    with open(args.bundle, encoding="utf-8") as handle:
+    # utf-8-sig also reads files saved with a BOM (e.g. by Windows PowerShell)
+    with open(args.bundle, encoding="utf-8-sig") as handle:
         bundle = json.load(handle)
     errors, warnings = verify_bundle(
         bundle,
