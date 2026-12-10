@@ -179,6 +179,57 @@ Check:
 
 ---
 
+# PART C - who accessed a client account (regulator report)
+
+Reset, then start the server as in section 0 (writer + auditor tokens needed). Skip `seed_demo`;
+write these four access events in Swagger (`POST /audit/events`, `x-writer-token` = `demo-writer`).
+Same body each time, changing the values:
+
+```json
+{"eventType": "ACCOUNT_DATA_ACCESSED", "actorId": "employee-77", "resourceType": "ACCOUNT",
+ "resourceId": "acct-1001",
+ "payload": {"accessType": "VIEW", "purpose": "customer call #123", "fields": ["balance"]}}
+```
+
+| # | actorId | resourceId | payload |
+|---|---------|-----------|---------|
+| 1 | employee-77 | acct-1001 | `{"accessType":"VIEW","purpose":"customer call #123","fields":["balance"]}` |
+| 2 | employee-77 | acct-1001 | `{"accessType":"EXPORT","fields":["balance","address"]}` (no purpose) |
+| 3 | employee-12 | acct-1001 | `{"accessType":"VIEW","purpose":"fraud review"}` |
+| 4 | employee-12 | acct-2002 | `{"accessType":"VIEW","purpose":"call"}` (a different account) |
+
+## C1. Bad access events (expect 422)
+Same endpoint, change one thing: `"accessType":"PEEK"`; leave `accessType` out;
+`"resourceType":"CUSTOMER"`; add `"balance": 5000` to the payload (client values are refused).
+
+## C2. The report
+```bat
+python scripts\api_get.py "/audit/reports/account-access?accountId=acct-1001"
+```
+Expect: `totalAccesses: 3` (acct-2002 is not counted), `requestedBy: "regulator-1"`,
+`byActor`: employee-77 -> 2 (VIEW 1, EXPORT 1), employee-12 -> 1,
+`accessesWithoutPurpose: 1` with `withoutPurposeSequences: [2]`, and
+`integrity.intact: true`, `scope: "full"`.
+
+Try: `...&from=2030-01-01T00:00:00Z` -> 0 accesses; `...?accountId=acct-9999` -> 0 accesses, still
+`intact: true`; no `accountId` -> 422; `...&from=2026-01-01T00:00:00` (no timezone) -> 422.
+
+## C3. Who can run it
+Swagger `GET /audit/reports/account-access` with no token -> 401; with `demo-writer` or `demo-token`
+-> 401; with `demo-auditor` -> 200. Start the server without `AUDIT_AUDITOR_TOKENS` -> 403.
+
+## C4. The report cannot be quietly falsified
+Someone with database access removes their own export (record #2) and hides the trace:
+```bat
+python scripts\db_tool.py --db manual.db delete 2
+python scripts\api_get.py "/audit/reports/account-access?accountId=acct-1001"
+```
+The deleted access is no longer listed (it really is gone), **but** `integrity.intact` is `false`
+with `violation: "SEQUENCE_GAP"`. The report tells the regulator it cannot be trusted. (Reset before
+the next experiment, as in section 0. `edit-actor 3` instead gives `HASH_MISMATCH`.)
+
+---
+
 ## What to look for (how it works)
 * Every record's hash covers its fields **and** the previous record's hash, so any edit breaks that
   record, and an edit that recomputes the hash breaks the next link.

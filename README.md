@@ -61,6 +61,7 @@ src/auditlog/
     hashing.py                canonical JSON + SHA-256 / HMAC
     verification.py           chain-walking algorithm
     access.py                 shape rules for ACCOUNT_DATA_ACCESSED events (Scenario C)
+    access_report.py          counts per actor/type, accesses without purpose (Scenario C)
     auth.py                   constant-time token matching, auditor-token parsing
   errors.py                 domain errors (translated to HTTP in the api layer)
 scripts/                    tamper_demo.py
@@ -91,7 +92,7 @@ Interactive API docs: <http://127.0.0.1:8000/docs>
 | Role | Header | Endpoints |
 |------|--------|-----------|
 | writer (the systems that report events) | `X-Writer-Token` | `POST /audit/events` |
-| auditor / regulator | `X-Auditor-Token` | `GET /audit/events`, `GET /audit/export` |
+| auditor / regulator | `X-Auditor-Token` | `GET /audit/events`, `GET /audit/export`, `GET /audit/reports/account-access` |
 | admin | `X-Admin-Token` | `POST /audit/redactions`, `POST /audit/retention/archive` |
 | nobody (open) | - | `GET /audit/verify` (returns only integrity status, no event contents) |
 
@@ -116,6 +117,13 @@ A browser address bar cannot send these headers: use Swagger (`/docs`), `curl -H
 | `POST` | `/audit/redactions` | (admin) Erase chosen payload fields of one record; chain stays valid; recorded as a `FIELD_REDACTED` event. |
 | `POST` | `/audit/retention/archive` | (admin) Archive records older than `retentionDays`; writes a checkpoint + `RETENTION_ARCHIVED` event. |
 | `GET`  | `/audit/export` | Verifiable bundle of all records for `actorId` and/or `resourceId` (live + archived). |
+
+**Scenario C** (details: `docs/04-scenario-c-design.md`)
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `POST` | `/audit/events` | With `eventType: "ACCOUNT_DATA_ACCESSED"`: record that someone accessed an account. Needs `resourceType: "ACCOUNT"` and `payload.accessType` = `VIEW` / `SEARCH` / `EXPORT`; optional `fields` (names only), `purpose`, `channel`; any other payload key is rejected. |
+| `GET`  | `/audit/reports/account-access` | (auditor) `accountId` (required), `from` (inclusive), `to` (exclusive): who accessed the account, per actor and type, accesses with no purpose, plus a full integrity check of the chain. |
 
 There is intentionally **no** update or delete endpoint for events. Redaction and archival are the
 only operations that touch stored rows, they are admin-only, and each leaves an event in the chain.

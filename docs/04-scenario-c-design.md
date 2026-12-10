@@ -108,8 +108,22 @@ Returns:
 * `byActor`: for each actor, the count, counts per access type, first and last access time
 * `accessesWithoutPurpose`: count and the sequence numbers, so the regulator can follow up
 * `accesses`: the list of access records (sequence, eventId, actor, type, fields, purpose, time)
-* `integrity`: result of chain verification (`intact`, first violation if any - same fields as `/audit/verify`) and the `chainHead`
-  (sequence + hash) at report time
+* `integrity`: the full result of chain verification, with the same fields as `/audit/verify`
+  (`intact`, first violation if any, `headHash`, ...). It is a **full** verification (live +
+  archive), because the report also reads archived records. `headHash` is the chain head at report
+  time; when the chain is broken `intact` is false and `headHash` is null.
+
+Implementation notes (what was actually built):
+
+* The period filters on `occurredAt`, exactly like `GET /audit/events`.
+* Archived records are included: a regulator's question does not stop at the retention window.
+* The summary counts are always complete. Only `accesses` and `withoutPurposeSequences` are capped
+  (500 entries); `listsTruncated` says when a cap was hit.
+* Only `ACCOUNT_DATA_ACCESSED` events with `resourceType=ACCOUNT` and `resourceId=accountId` count.
+  A normal write to the same account is not an access.
+* A deleted or edited access record is **not** hidden by the report: the missing record simply is
+  not listed, but `integrity.intact` is false, so the report says it cannot be trusted.
+* Reading the log needs an auditor token, so a report is only available to named auditors.
 
 ### 4.4 Auditing the auditors
 
@@ -144,10 +158,13 @@ report endpoint, recording report runs, tests, a demo.
    prototype; not for production.
 4. **The report is as trustworthy as the chain.** The integrity proof detects edits and deletions
    inside the chain, but the Scenario A limits still apply (tail truncation, DB-write attacker
-   without an HMAC key). A regulator should store the `chainHead` from each report.
+   without an HMAC key). A regulator should store the `integrity.headHash` from each report.
 5. **Verification at report time is O(n).** Fine for a prototype; production would verify
    incrementally from checkpoints.
 6. **The report caps the number of listed accesses** (the summary counts are always complete).
+7. **A redacted `purpose` counts as "no purpose".** If an admin later redacts the `purpose` field
+   of an access event (Scenario B), the report cannot tell that apart from a purpose that was never
+   given. The redaction itself is still recorded in the chain.
 
 ## 7. Acceptance criteria (used to check the build)
 

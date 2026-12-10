@@ -11,6 +11,7 @@ from auditlog.core.auth import find_auditor, token_matches
 from auditlog.services.event_service import EventService
 from auditlog.services.export_service import ExportService
 from auditlog.services.redaction_service import RedactionService
+from auditlog.services.report_service import ReportService
 from auditlog.services.retention_service import RetentionService
 from auditlog.services.verification_service import VerificationService
 
@@ -37,6 +38,11 @@ def get_retention_service(request: Request) -> RetentionService:
 
 def get_export_service(request: Request) -> ExportService:
     service: ExportService = request.app.state.export_service
+    return service
+
+
+def get_report_service(request: Request) -> ReportService:
+    service: ReportService = request.app.state.report_service
     return service
 
 
